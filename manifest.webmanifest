@@ -1,6 +1,6 @@
 {
-  "name": "Acreline — Aerial Farm Management",
-  "short_name": "Acreline",
+  "name": "Canopy — Aerial Farm Management",
+  "short_name": "Canopy",
   "description": "Aerial-first farm management platform combining drone photography, maps, crop and livestock records, field observations, and historical imagery.",
   "start_url": "./index.html",
   "display": "standalone",

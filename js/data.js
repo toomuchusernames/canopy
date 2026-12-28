@@ -1,4 +1,4 @@
-/* Seed data for Acreline — coordinates measured directly on the aligned aerial captures */
+/* Seed data for Canopy — coordinates measured directly on the aligned aerial captures */
 window.ACRELINE_SEED = {
   version: 1,
   activeFarmId: 'farm-alder-creek',

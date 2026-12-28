@@ -1718,7 +1718,7 @@
   }
 
   function openWelcomeModal() {
-    openModal('Welcome to Acreline', `
+    openModal('Welcome to Canopy', `
       <p class="insp-sub" style="margin:0;">Track real fields on satellite imagery, align your own drone flights over time, and keep crop &amp; livestock records synced offline on iPhone, Android, and desktop.</p>
       <div class="welcome-hero">
         <button class="welcome-choice" id="w-real">
@@ -1747,8 +1747,8 @@
 
   function openInstallOptionsModal() {
     openModal('Install & App Options', `
-      <p class="insp-sub" style="margin:0;">Acreline is a cross-platform Progressive Web App — install it once to your home screen or desktop for full-screen offline use in the field.</p>
-      ${state.deferredInstallPrompt ? `<button class="btn btn-primary" id="pwa-install-now">Install Acreline App Now</button>` : ''}
+      <p class="insp-sub" style="margin:0;">Canopy is a cross-platform Progressive Web App — install it once to your home screen or desktop for full-screen offline use in the field.</p>
+      ${state.deferredInstallPrompt ? `<button class="btn btn-primary" id="pwa-install-now">Install Canopy App Now</button>` : ''}
       <div class="install-step">
         <div class="install-icon-box"><svg class="ic"><use href="#ic-phone"/></svg></div>
         <div><strong>iPhone / iPad (Safari)</strong><span>Tap Share (square with arrow) → <b>Add to Home Screen</b>. Launches full-screen with offline aerial maps.</span></div>
@@ -1759,7 +1759,7 @@
       </div>
       <div class="install-step">
         <div class="install-icon-box"><svg class="ic"><use href="#ic-fit"/></svg></div>
-        <div><strong>Mac / Windows / Chromebook</strong><span>Click the install icon in the browser address bar to run Acreline in its own desktop window.</span></div>
+        <div><strong>Mac / Windows / Chromebook</strong><span>Click the install icon in the browser address bar to run Canopy in its own desktop window.</span></div>
       </div>
       <div class="field-group" style="padding-top:8px;border-top:1px solid var(--border);">
         <label>Data Backup &amp; Storage (Saved Offline in IndexedDB)</label>

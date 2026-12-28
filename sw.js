@@ -1,4 +1,4 @@
-const CACHE_NAME = 'acreline-v5';
+const CACHE_NAME = 'canopy-v1';
 const CORE_ASSETS = [
   './',
   './index.html',

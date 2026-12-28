@@ -86,7 +86,7 @@
     const a = document.createElement('a');
     const stamp = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `acreline-backup-${stamp}.json`;
+    a.download = `canopy-backup-${stamp}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -144,7 +144,7 @@
   function exportFieldsGeoJSON(fields, farm) {
     const fc = {
       type: 'FeatureCollection',
-      name: farm?.name || 'Acreline Fields',
+      name: farm?.name || 'Canopy Fields',
       features: (fields || []).filter((f) => f.geoPoints && f.geoPoints.length >= 3).map((f) => {
         const ring = f.geoPoints.map(([lat, lon]) => [lon, lat]);
         ring.push(ring[0]);

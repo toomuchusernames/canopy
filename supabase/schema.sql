@@ -1,4 +1,4 @@
--- Acreline Production Database Schema for Supabase (PostgreSQL + RLS + Private Drone Imagery Bucket)
+-- Canopy Production Database Schema for Supabase (PostgreSQL + RLS + Private Drone Imagery Bucket)
 -- Run this once in your Supabase project: Dashboard -> SQL Editor -> New Query -> Run
 
 -- 1. Farms

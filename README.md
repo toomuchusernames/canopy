@@ -1,4 +1,4 @@
-# Acreline — Aerial-First Farm Management PWA
+# Canopy — Aerial-First Farm Management PWA
 
 A cross-platform Progressive Web App for **iPhone, Android, and desktop** that combines drone photography, real satellite GPS maps, GeoJSON/KML field boundaries, crop & livestock records, scouting observations, and offline-first cloud sync via Supabase.
 
@@ -17,4 +17,4 @@ A cross-platform Progressive Web App for **iPhone, Android, and desktop** that c
 4. Open the live HTTPS URL on your phone or computer and choose **Add to Home Screen** (Safari on iOS) or **Install app** (Chrome/Edge on Android and desktop).
 
 ## Connect Cloud Sync (Optional)
-Follow [`supabase/README.md`](supabase/README.md) to create a free Supabase project, run `supabase/schema.sql`, and paste your Project URL and Publishable/Anon Key into Acreline's **Cloud Sync** dialog (or into `js/config.js`).
+Follow [`supabase/README.md`](supabase/README.md) to create a free Supabase project, run `supabase/schema.sql`, and paste your Project URL and Publishable/Anon Key into Canopy's **Cloud Sync** dialog (or into `js/config.js`).
