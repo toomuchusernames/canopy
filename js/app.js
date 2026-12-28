@@ -155,8 +155,16 @@
     if (sb) sb.hidden = !isPhotographer();
   }
 
+  function isBillingEnabled() {
+    return Boolean(window.ACRELINE_CONFIG?.billingEnabled);
+  }
+
   async function refreshSubscription() {
-    if (!window.CanopyBilling) return null;
+    if (!isBillingEnabled() || !window.CanopyBilling) {
+      state.sub = null;
+      renderTrialBanner();
+      return null;
+    }
     state.sub = await window.CanopyBilling.fetchSubscription();
     renderTrialBanner();
     return state.sub;
@@ -167,6 +175,11 @@
     const text = $('trial-banner-text');
     const btn = $('btn-trial-upgrade');
     if (!banner || !text || !btn) return;
+    if (!isBillingEnabled()) {
+      banner.hidden = true;
+      banner.classList.remove('expired');
+      return;
+    }
     const sub = state.sub;
     const signedIn = Boolean(window.AcrelineCloud?.getSession()?.user);
     if (!signedIn || isPhotographer() || !sub || sub.isOwner || sub.isActive) {
@@ -1575,11 +1588,11 @@
   function openNewFarmModal(targetOwnerUserId) {
     const sub = state.sub;
     const realFarmCount = state.data.farms.filter((f) => !f.isDemo).length;
-    if (!isPhotographer() && sub && sub.isLocked) {
+    if (isBillingEnabled() && !isPhotographer() && sub && sub.isLocked) {
       openPricingModal('Your 14-day free trial ended — choose a plan to add new farms.');
       return;
     }
-    if (!isPhotographer() && sub && sub.isActive && !sub.isOwner && sub.plan === 'basic' && realFarmCount >= 1) {
+    if (isBillingEnabled() && !isPhotographer() && sub && sub.isActive && !sub.isOwner && sub.plan === 'basic' && realFarmCount >= 1) {
       openPricingModal('Basic ($10/mo) includes 1 farm. Upgrade to Pro Unlimited ($30/mo) to manage unlimited farms.');
       return;
     }
@@ -1746,7 +1759,7 @@
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
               <button class="btn ${isPhotographer() ? 'btn-ghost' : 'btn-primary'} btn-sm" id="sb-sync-now">Sync Now</button>
-              <button class="btn btn-ghost btn-sm" id="sb-plans-btn">Plans</button>
+              ${isBillingEnabled() ? `<button class="btn btn-ghost btn-sm" id="sb-plans-btn">Plans</button>` : ''}
               <button class="btn btn-ghost btn-sm" id="sb-signout">Sign Out</button>
             </div>
           </div>
