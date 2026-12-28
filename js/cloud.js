@@ -1,0 +1,372 @@
+/* Lightweight zero-dependency Supabase Auth, REST & Storage sync client (offline-first) */
+(function () {
+  const SESSION_KEY = 'acreline_cloud_session_v1';
+  const CFG_KEY = 'acreline_cloud_config_v1';
+
+  const TABLES = [
+    { key: 'farms', table: 'farms', toRow: farmToRow, fromRow: rowToFarm },
+    { key: 'fields', table: 'fields', toRow: fieldToRow, fromRow: rowToField },
+    { key: 'captures', table: 'captures', toRow: captureToRow, fromRow: rowToCapture },
+    { key: 'livestock', table: 'livestock', toRow: herdToRow, fromRow: rowToHerd },
+    { key: 'livestockLogs', table: 'livestock_logs', toRow: llogToRow, fromRow: rowToLlog },
+    { key: 'observations', table: 'observations', toRow: obsToRow, fromRow: rowToObs },
+    { key: 'cropLogs', table: 'crop_logs', toRow: clogToRow, fromRow: rowToClog },
+    { key: 'tasks', table: 'tasks', toRow: taskToRow, fromRow: rowToTask }
+  ];
+
+  function getConfig() {
+    const def = window.ACRELINE_CONFIG || {};
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch {}
+    return {
+      url: (saved.url || def.supabaseUrl || '').replace(/\/+$/, ''),
+      anonKey: saved.anonKey || def.supabaseAnonKey || ''
+    };
+  }
+
+  function saveConfig(url, anonKey) {
+    const clean = { url: (url || '').trim().replace(/\/+$/, ''), anonKey: (anonKey || '').trim() };
+    localStorage.setItem(CFG_KEY, JSON.stringify(clean));
+    return clean;
+  }
+
+  function isConfigured() {
+    const c = getConfig();
+    return Boolean(c.url && c.anonKey);
+  }
+
+  function getSession() {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch { return null; }
+  }
+
+  function setSession(sess) {
+    if (sess) localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+    else localStorage.removeItem(SESSION_KEY);
+  }
+
+  function headers(extra = {}, useAuth = true) {
+    const cfg = getConfig();
+    const sess = getSession();
+    const h = {
+      apikey: cfg.anonKey,
+      'Content-Type': 'application/json',
+      ...extra
+    };
+    if (useAuth && sess?.access_token) {
+      h.Authorization = `Bearer ${sess.access_token}`;
+    } else if (!h.Authorization) {
+      h.Authorization = `Bearer ${cfg.anonKey}`;
+    }
+    return h;
+  }
+
+  async function apiFetch(path, opts = {}, retry = true) {
+    const cfg = getConfig();
+    if (!cfg.url || !cfg.anonKey) throw new Error('Supabase is not configured yet.');
+    const res = await fetch(`${cfg.url}${path}`, opts);
+    if (res.status === 401 && retry && getSession()?.refresh_token) {
+      const ok = await refreshSession();
+      if (ok) {
+        const nextOpts = { ...opts, headers: headers(opts.extraHeaders || {}, true) };
+        return fetch(`${cfg.url}${path}`, nextOpts);
+      }
+    }
+    return res;
+  }
+
+  async function signUp(email, password) {
+    const res = await fetch(`${getConfig().url}/auth/v1/signup`, {
+      method: 'POST',
+      headers: headers({}, false),
+      body: JSON.stringify({ email, password })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.msg || data.error_description || data.message || 'Sign up failed');
+    if (data.access_token) setSession(data);
+    return data;
+  }
+
+  async function signIn(email, password) {
+    const res = await fetch(`${getConfig().url}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: headers({}, false),
+      body: JSON.stringify({ email, password })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error_description || data.msg || 'Sign in failed');
+    setSession(data);
+    return data;
+  }
+
+  async function refreshSession() {
+    const sess = getSession();
+    if (!sess?.refresh_token) return false;
+    try {
+      const res = await fetch(`${getConfig().url}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: headers({}, false),
+        body: JSON.stringify({ refresh_token: sess.refresh_token })
+      });
+      if (!res.ok) {
+        setSession(null);
+        return false;
+      }
+      const data = await res.json();
+      setSession(data);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function signOut() {
+    const sess = getSession();
+    if (sess?.access_token && isConfigured()) {
+      try {
+        await fetch(`${getConfig().url}/auth/v1/logout`, {
+          method: 'POST',
+          headers: headers({}, true)
+        });
+      } catch {}
+    }
+    setSession(null);
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    const [meta, b64] = dataUrl.split(',');
+    const mime = (meta.match(/:(.*?);/) || [])[1] || 'image/jpeg';
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: mime });
+  }
+
+  async function uploadCaptureImage(capture, userId) {
+    if (!capture.src || !capture.src.startsWith('data:image/')) return capture.storagePath || null;
+    const path = `${userId}/${capture.farmId}/${capture.id}.jpg`;
+    const blob = dataUrlToBlob(capture.src);
+    const cfg = getConfig();
+    const res = await fetch(`${cfg.url}/storage/v1/object/drone-imagery/${path}`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.anonKey,
+        Authorization: `Bearer ${getSession().access_token}`,
+        'Content-Type': blob.type || 'image/jpeg',
+        'x-upsert': 'true'
+      },
+      body: blob
+    });
+    if (!res.ok) throw new Error(`Photo upload failed (${res.status})`);
+    capture.storagePath = path;
+    return path;
+  }
+
+  async function signedCaptureUrl(storagePath) {
+    if (!storagePath) return null;
+    const res = await apiFetch(`/storage/v1/object/sign/drone-imagery/${storagePath}`, {
+      method: 'POST',
+      headers: headers({}, true),
+      body: JSON.stringify({ expiresIn: 604800 }) // 7 days
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const rel = data.signedURL || data.signedUrl;
+    return rel ? `${getConfig().url}/storage/v1${rel.startsWith('/') ? '' : '/'}${rel}` : null;
+  }
+
+  /* Row mappers (camelCase <-> snake_case) */
+  function ts(v) { return v || new Date().toISOString(); }
+  function farmToRow(f, uid) {
+    return {
+      id: f.id, user_id: uid, name: f.name, location: f.location || '', coords: f.coords || '',
+      center_lat: f.centerLat ?? null, center_lon: f.centerLon ?? null, zoom: f.zoom || 16,
+      map_type: f.mapType || 'image', total_acres: f.totalAcres || 0,
+      width_meters: f.widthMeters || 1420, height_meters: f.heightMeters || 799,
+      image_width: f.imageWidth || 1344, image_height: f.imageHeight || 756,
+      notes: f.notes || '', is_demo: Boolean(f.isDemo), deleted: Boolean(f.deleted), updated_at: ts(f.updatedAt)
+    };
+  }
+  function rowToFarm(r) {
+    return {
+      id: r.id, name: r.name, location: r.location || '', coords: r.coords || '',
+      centerLat: r.center_lat, centerLon: r.center_lon, zoom: r.zoom || 16,
+      mapType: r.map_type || (r.center_lat != null ? 'satellite' : 'image'),
+      totalAcres: r.total_acres || 0, widthMeters: r.width_meters || 1420, heightMeters: r.height_meters || 799,
+      imageWidth: r.image_width || 1344, imageHeight: r.image_height || 756,
+      notes: r.notes || '', isDemo: Boolean(r.is_demo), updatedAt: r.updated_at
+    };
+  }
+  function captureToRow(c, uid) {
+    return {
+      id: c.id, user_id: uid, farm_id: c.farmId, date: c.date, label: c.label || '', short_date: c.shortDate || '',
+      source: c.source || '', altitude_ft: c.altitudeFt ?? null, gsd_cm: c.gsdCm ?? null,
+      rainfall_in: c.rainfallIn ?? null, temp_f: c.tempF ?? null, storage_path: c.storagePath || null,
+      lat: c.lat ?? null, lon: c.lon ?? null, bounds: c.bounds || null,
+      offset_x: c.offsetX || 0, offset_y: c.offsetY || 0, scale: c.scale || 1, rotation: c.rotation || 0,
+      notes: c.notes || '', deleted: Boolean(c.deleted), updated_at: ts(c.updatedAt)
+    };
+  }
+  function rowToCapture(r) {
+    return {
+      id: r.id, farmId: r.farm_id, date: r.date, label: r.label, shortDate: r.short_date,
+      source: r.source, altitudeFt: r.altitude_ft, gsdCm: r.gsd_cm, rainfallIn: r.rainfall_in, tempF: r.temp_f,
+      storagePath: r.storage_path, lat: r.lat, lon: r.lon, bounds: r.bounds,
+      offsetX: r.offset_x || 0, offsetY: r.offset_y || 0, scale: r.scale || 1, rotation: r.rotation || 0,
+      notes: r.notes || '', updatedAt: r.updated_at
+    };
+  }
+  function fieldToRow(f, uid) {
+    return {
+      id: f.id, user_id: uid, farm_id: f.farmId, name: f.name, kind: f.kind || 'crop', crop: f.crop || '',
+      variety: f.variety || '', stage: f.stage || '', status: f.status || 'healthy', color: f.color || '#4F9E65',
+      soil: f.soil || '', irrigation: f.irrigation || '', planted_date: f.plantedDate || '',
+      expected_yield: f.expectedYield || '', notes: f.notes || '', points: f.points || [],
+      geo_points: f.geoPoints || [], deleted: Boolean(f.deleted), updated_at: ts(f.updatedAt)
+    };
+  }
+  function rowToField(r) {
+    return {
+      id: r.id, farmId: r.farm_id, name: r.name, kind: r.kind, crop: r.crop, variety: r.variety,
+      stage: r.stage, status: r.status, color: r.color, soil: r.soil, irrigation: r.irrigation,
+      plantedDate: r.planted_date, expectedYield: r.expected_yield, notes: r.notes,
+      points: r.points || [], geoPoints: r.geo_points || [], updatedAt: r.updated_at
+    };
+  }
+  function herdToRow(h, uid) {
+    return {
+      id: h.id, user_id: uid, farm_id: h.farmId, name: h.name, species: h.species, breed: h.breed || '',
+      head_count: h.headCount || 1, paddock_id: h.paddockId || null, status: h.status || 'healthy',
+      avg_weight_lb: h.avgWeightLb ?? null, last_moved: h.lastMoved || '', next_move: h.nextMove || '',
+      water_status: h.waterStatus || '', x: h.x ?? null, y: h.y ?? null, lat: h.lat ?? null, lon: h.lon ?? null,
+      notes: h.notes || '', deleted: Boolean(h.deleted), updated_at: ts(h.updatedAt)
+    };
+  }
+  function rowToHerd(r) {
+    return {
+      id: r.id, farmId: r.farm_id, name: r.name, species: r.species, breed: r.breed,
+      headCount: r.head_count, paddockId: r.paddock_id, status: r.status, avgWeightLb: r.avg_weight_lb,
+      lastMoved: r.last_moved, nextMove: r.next_move, waterStatus: r.water_status,
+      x: r.x, y: r.y, lat: r.lat, lon: r.lon, notes: r.notes || '', updatedAt: r.updated_at
+    };
+  }
+  function llogToRow(l, uid) {
+    return { id: l.id, user_id: uid, farm_id: l.farmId, herd_id: l.herdId, date: l.date, type: l.type, summary: l.summary, detail: l.detail || '', deleted: Boolean(l.deleted), updated_at: ts(l.updatedAt) };
+  }
+  function rowToLlog(r) {
+    return { id: r.id, farmId: r.farm_id, herdId: r.herd_id, date: r.date, type: r.type, summary: r.summary, detail: r.detail || '', updatedAt: r.updated_at };
+  }
+  function obsToRow(o, uid) {
+    return {
+      id: o.id, user_id: uid, farm_id: o.farmId, capture_id: o.captureId || null, field_id: o.fieldId || null,
+      title: o.title, category: o.category, severity: o.severity, status: o.status, date: o.date,
+      x: o.x ?? null, y: o.y ?? null, lat: o.lat ?? null, lon: o.lon ?? null, notes: o.notes || '',
+      deleted: Boolean(o.deleted), updated_at: ts(o.updatedAt)
+    };
+  }
+  function rowToObs(r) {
+    return {
+      id: r.id, farmId: r.farm_id, captureId: r.capture_id, fieldId: r.field_id,
+      title: r.title, category: r.category, severity: r.severity, status: r.status, date: r.date,
+      x: r.x, y: r.y, lat: r.lat, lon: r.lon, notes: r.notes || '', updatedAt: r.updated_at
+    };
+  }
+  function clogToRow(l, uid) {
+    return { id: l.id, user_id: uid, farm_id: l.farmId, field_id: l.fieldId || null, date: l.date, activity: l.activity, input: l.input || '', qty: l.qty || '', notes: l.notes || '', deleted: Boolean(l.deleted), updated_at: ts(l.updatedAt) };
+  }
+  function rowToClog(r) {
+    return { id: r.id, farmId: r.farm_id, fieldId: r.field_id, date: r.date, activity: r.activity, input: r.input || '', qty: r.qty || '', notes: r.notes || '', updatedAt: r.updated_at };
+  }
+  function taskToRow(t, uid) {
+    return { id: t.id, user_id: uid, farm_id: t.farmId, field_id: t.fieldId || null, title: t.title, category: t.category || '', due: t.due || '', priority: t.priority || 'medium', done: Boolean(t.done), notes: t.notes || '', deleted: Boolean(t.deleted), updated_at: ts(t.updatedAt) };
+  }
+  function rowToTask(r) {
+    return { id: r.id, farmId: r.farm_id, fieldId: r.field_id, title: r.title, category: r.category, due: r.due, priority: r.priority, done: Boolean(r.done), notes: r.notes || '', updatedAt: r.updated_at };
+  }
+
+  /* Full bidirectional offline-first sync (excludes built-in demo farm unless explicitly edited/converted) */
+  async function syncAll(localState) {
+    const sess = getSession();
+    if (!sess?.user?.id) throw new Error('Sign in required to sync.');
+    const uid = sess.user.id;
+    const demoFarmIds = new Set((localState.farms || []).filter((f) => f.isDemo).map((f) => f.id));
+
+    // 1. Upload any new local drone photos for non-demo farms
+    for (const c of (localState.captures || [])) {
+      if (demoFarmIds.has(c.farmId)) continue;
+      if (c.src && c.src.startsWith('data:image/') && !c.storagePath) {
+        try { await uploadCaptureImage(c, uid); } catch (e) { console.warn('Photo sync skipped:', e); }
+      }
+    }
+
+    // 2. Push local non-demo records + pull remote records & merge by updatedAt
+    for (const def of TABLES) {
+      const localItems = (localState[def.key] || []).filter((it) => {
+        if (def.key === 'farms') return !it.isDemo;
+        return !demoFarmIds.has(it.farmId);
+      });
+
+      if (localItems.length) {
+        const rows = localItems.map((it) => def.toRow(it, uid));
+        const res = await apiFetch(`/rest/v1/${def.table}?on_conflict=user_id,id`, {
+          method: 'POST',
+          headers: headers({ Prefer: 'resolution=merge-duplicates,return=minimal' }, true),
+          body: JSON.stringify(rows)
+        });
+        if (!res.ok) {
+          const msg = await res.text().catch(() => '');
+          throw new Error(`Sync push failed for ${def.table}: ${msg || res.status}`);
+        }
+      }
+
+      const pullRes = await apiFetch(`/rest/v1/${def.table}?select=*`, {
+        method: 'GET',
+        headers: headers({}, true)
+      });
+      if (!pullRes.ok) throw new Error(`Sync pull failed for ${def.table} (${pullRes.status})`);
+      const remoteRows = await pullRes.json();
+
+      // Merge into localState keeping demo items intact
+      const byId = new Map((localState[def.key] || []).map((x) => [x.id, x]));
+      for (const r of remoteRows) {
+        if (r.deleted) {
+          byId.delete(r.id);
+          continue;
+        }
+        const incoming = def.fromRow(r);
+        const existing = byId.get(incoming.id);
+        if (!existing) {
+          if (def.key === 'captures' && incoming.storagePath) {
+            const url = await signedCaptureUrl(incoming.storagePath);
+            if (url) { incoming.src = url; incoming.thumb = url; }
+          }
+          byId.set(incoming.id, incoming);
+        } else {
+          const locTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+          const remTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
+          if (remTs > locTs) {
+            if (def.key === 'captures' && existing.src && !incoming.src) {
+              incoming.src = existing.src;
+              incoming.thumb = existing.thumb || existing.src;
+            }
+            byId.set(incoming.id, incoming);
+          }
+        }
+      }
+      localState[def.key] = Array.from(byId.values());
+    }
+
+    return { syncedAt: new Date().toISOString(), userEmail: sess.user.email };
+  }
+
+  window.AcrelineCloud = {
+    getConfig,
+    saveConfig,
+    isConfigured,
+    getSession,
+    signUp,
+    signIn,
+    signOut,
+    syncAll,
+    signedCaptureUrl
+  };
+})();

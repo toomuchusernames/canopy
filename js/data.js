@@ -1,0 +1,526 @@
+/* Seed data for Acreline — coordinates measured directly on the aligned aerial captures */
+window.ACRELINE_SEED = {
+  version: 1,
+  activeFarmId: 'farm-alder-creek',
+  farms: [
+    {
+      id: 'farm-alder-creek',
+      name: 'Alder Creek Farm (Demo)',
+      location: 'Willamette Valley, OR',
+      coords: '44.9182°N, 123.0411°W',
+      centerLat: 44.9182,
+      centerLon: -123.0411,
+      zoom: 16,
+      mapType: 'image',
+      isDemo: true,
+      totalAcres: 280,
+      // Calibrated ground scale: full image width (1344 px) ~= 1420 m (approx 1.056 m/px)
+      // At 1344x756, total mapped frame ~= 1420m x 799m ~= 280.3 acres!
+      widthMeters: 1420,
+      heightMeters: 799,
+      imageWidth: 1344,
+      imageHeight: 756,
+      notes: 'Diversified irrigated row-crop, orchard, hay, and grass-fed cow-calf operation bisected by Alder Creek.'
+    }
+  ],
+  captures: [
+    {
+      id: 'cap-2026-02',
+      farmId: 'farm-alder-creek',
+      date: '2026-02-14',
+      label: 'Winter Thaw',
+      shortDate: 'Feb 14',
+      source: 'DJI Mavic 3E Orthomosaic',
+      altitudeFt: 360,
+      gsdCm: 2.8,
+      rainfallIn: 4.6,
+      tempF: 47,
+      src: './assets/alder_2026_02_winter.jpg',
+      thumb: './assets/thumbs/alder_2026_02_winter.jpg',
+      notes: 'Dormant orchard and creek corridor reveal bank lines clearly. Standing water depressions visible in center-south of East Winter Wheat.',
+      offsetX: 0, offsetY: 0, scale: 1, rotation: 0
+    },
+    {
+      id: 'cap-2026-04',
+      farmId: 'farm-alder-creek',
+      date: '2026-04-22',
+      label: 'Spring Emergence',
+      shortDate: 'Apr 22',
+      source: 'DJI Mavic 3E Orthomosaic',
+      altitudeFt: 360,
+      gsdCm: 2.8,
+      rainfallIn: 2.1,
+      tempF: 61,
+      src: './assets/alder_2026_04_spring.jpg',
+      thumb: './assets/thumbs/alder_2026_04_spring.jpg',
+      notes: 'Strong winter wheat stand. Freshly emerged pivot corn rows across dark loam. Pond at full capacity ahead of irrigation season.',
+      offsetX: 0, offsetY: 0, scale: 1, rotation: 0
+    },
+    {
+      id: 'cap-2026-07',
+      farmId: 'farm-alder-creek',
+      date: '2026-07-10',
+      label: 'Summer Peak',
+      shortDate: 'Jul 10',
+      source: 'Fixed-Wing Survey',
+      altitudeFt: 420,
+      gsdCm: 3.4,
+      rainfallIn: 0.4,
+      tempF: 84,
+      src: './assets/alder_2026_07_summer.jpg',
+      thumb: './assets/thumbs/alder_2026_07_summer.jpg',
+      notes: 'Dense uniform corn canopy on North Pivot. East Winter Wheat fully golden and approaching harvest moisture. Second alfalfa strip lush.',
+      offsetX: 0, offsetY: 0, scale: 1, rotation: 0
+    },
+    {
+      id: 'cap-2026-08',
+      farmId: 'farm-alder-creek',
+      date: '2026-08-22',
+      label: 'Late Summer Stress',
+      shortDate: 'Aug 22',
+      source: 'DJI Mavic 3E Orthomosaic',
+      altitudeFt: 350,
+      gsdCm: 2.6,
+      rainfallIn: 0.1,
+      tempF: 93,
+      src: './assets/alder_2026_08_drought.jpg',
+      thumb: './assets/thumbs/alder_2026_08_drought.jpg',
+      notes: 'Clear yellowing stress wedge on SE quadrant of North Pivot — indicates clogged drop nozzle span. West pond bank receded ~14 ft. Wheat harvested.',
+      offsetX: 0, offsetY: 0, scale: 1, rotation: 0
+    },
+    {
+      id: 'cap-2026-10',
+      farmId: 'farm-alder-creek',
+      date: '2026-10-18',
+      label: 'Autumn Harvest',
+      shortDate: 'Oct 18',
+      source: 'DJI Mavic 3E Orthomosaic',
+      altitudeFt: 360,
+      gsdCm: 2.8,
+      rainfallIn: 1.9,
+      tempF: 58,
+      src: './assets/alder_2026_10_autumn.jpg',
+      thumb: './assets/thumbs/alder_2026_10_autumn.jpg',
+      notes: 'Pivot corn harvested and wheat ground freshly tilled. Final alfalfa cutting baled in neat rows. Creek trees in peak autumn color.',
+      offsetX: 0, offsetY: 0, scale: 1, rotation: 0
+    }
+  ],
+  fields: [
+    {
+      id: 'fld-pivot',
+      farmId: 'farm-alder-creek',
+      name: 'North Pivot Corn',
+      kind: 'crop',
+      crop: 'Field Corn',
+      variety: 'Pioneer P0622Q',
+      stage: 'Post-Harvest Stubble',
+      status: 'watch',
+      color: '#4F9E65',
+      soil: 'Silty Clay Loam',
+      irrigation: 'Center Pivot',
+      plantedDate: '2026-04-04',
+      expectedYield: '218 bu/ac',
+      notes: 'Drop nozzle #14–19 cleared on Aug 25 after aerial flight caught SE dry wedge. Verify flow meter before next season.',
+      points: [
+        [0.032, 0.0], [0.492, 0.0], [0.489, 0.382], [0.462, 0.392],
+        [0.431, 0.345], [0.392, 0.362], [0.354, 0.432], [0.308, 0.492],
+        [0.248, 0.497], [0.184, 0.432], [0.118, 0.362], [0.068, 0.272],
+        [0.036, 0.162]
+      ]
+    },
+    {
+      id: 'fld-wheat',
+      farmId: 'farm-alder-creek',
+      name: 'East Winter Wheat',
+      kind: 'crop',
+      crop: 'Hard Red Winter Wheat',
+      variety: 'Stephens HRW',
+      stage: 'Fall Tilled / Ready',
+      status: 'healthy',
+      color: '#C7923E',
+      soil: 'Alluvial Silt Loam',
+      irrigation: 'Dryland',
+      plantedDate: '2025-10-12',
+      expectedYield: '96 bu/ac',
+      notes: 'July capture timed harvest cleanly. Low pocket near center-south held water in Feb thaw — candidate for tile drain spot fix.',
+      points: [
+        [0.508, 0.092], [0.942, 0.092], [0.955, 0.125], [0.952, 0.44],
+        [0.922, 0.495], [0.642, 0.50], [0.602, 0.452], [0.542, 0.435],
+        [0.508, 0.372]
+      ]
+    },
+    {
+      id: 'fld-orchard',
+      farmId: 'farm-alder-creek',
+      name: 'South Orchard',
+      kind: 'crop',
+      crop: 'Apples & Pears',
+      variety: 'Honeycrisp / Bartlett',
+      stage: 'Dormant Transition',
+      status: 'healthy',
+      color: '#6BA35A',
+      soil: 'Gravelly Loam',
+      irrigation: 'Micro-Sprinkler',
+      plantedDate: '2019-03-18',
+      expectedYield: '18.5 tons/ac',
+      notes: '184 mature trees on 18x20 ft spacing. Uniform canopy across all 2026 flights; zero blank spots detected.',
+      points: [
+        [0.028, 0.725], [0.23, 0.725], [0.23, 0.8], [0.322, 0.8],
+        [0.322, 0.994], [0.028, 0.994]
+      ]
+    },
+    {
+      id: 'fld-alfalfa',
+      farmId: 'farm-alder-creek',
+      name: 'Creekside Alfalfa',
+      kind: 'crop',
+      crop: 'Alfalfa Hay',
+      variety: 'Vernal Perennial',
+      stage: '4th Cutting Baled',
+      status: 'healthy',
+      color: '#5B9A7D',
+      soil: 'Deep Clay Loam',
+      irrigation: 'Wheel Line',
+      plantedDate: '2023-04-28',
+      expectedYield: '6.2 tons/ac',
+      notes: 'Autumn orthomosaic confirms 34 round bales staged across outer strips. Center green strip left for regrowth cover.',
+      points: [
+        [0.386, 0.54], [0.496, 0.54], [0.496, 0.994], [0.326, 0.994],
+        [0.326, 0.805], [0.386, 0.79]
+      ]
+    },
+    {
+      id: 'fld-pasture',
+      farmId: 'farm-alder-creek',
+      name: 'East Creek Pasture',
+      kind: 'pasture',
+      crop: 'Tall Fescue & Clover',
+      variety: 'Rotational Grazing',
+      stage: 'Active Grazing',
+      status: 'watch',
+      color: '#88A65E',
+      soil: 'Upland Loam',
+      irrigation: 'Unirrigated',
+      plantedDate: '2018-09-10',
+      expectedYield: '4.1 AUM/ac',
+      notes: 'Angus cow-calf herd clearly visible in SE corner of spring and summer flights. Rotate off by Nov 10 to protect turf.',
+      points: [
+        [0.506, 0.51], [0.582, 0.525], [0.642, 0.602], [0.73, 0.652],
+        [0.822, 0.712], [0.902, 0.662], [0.994, 0.64], [0.994, 0.994],
+        [0.506, 0.994]
+      ]
+    },
+    {
+      id: 'fld-pond',
+      farmId: 'farm-alder-creek',
+      name: 'West Irrigation Pond',
+      kind: 'water',
+      crop: 'Water Storage',
+      variety: 'Spring-Fed Basin',
+      stage: 'Recharging',
+      status: 'water',
+      color: '#3D88AA',
+      soil: 'Clay Liner',
+      irrigation: 'Supply Reservoir',
+      plantedDate: '2004-06-01',
+      expectedYield: '14.5 ac-ft',
+      notes: 'August capture shows measurable bank drawdown (~18% surface area loss). Rebounded cleanly after early autumn rain.',
+      points: [
+        [0.105, 0.53], [0.125, 0.504], [0.16, 0.51], [0.19, 0.545],
+        [0.192, 0.602], [0.165, 0.642], [0.125, 0.645], [0.102, 0.605]
+      ]
+    }
+  ],
+  livestock: [
+    {
+      id: 'herd-angus',
+      farmId: 'farm-alder-creek',
+      name: 'Angus Cow-Calf Herd',
+      species: 'Beef Cattle',
+      breed: 'Black Angus',
+      headCount: 38,
+      paddockId: 'fld-pasture',
+      status: 'healthy',
+      avgWeightLb: 1185,
+      lastMoved: '2026-10-02',
+      nextMove: '2026-11-10',
+      waterStatus: 'Float valve checked OK',
+      x: 0.825,
+      y: 0.865,
+      notes: '24 cows, 13 spring calves, 1 bull. Body condition score avg 5.8. Mineral feeders near track fork.'
+    },
+    {
+      id: 'herd-heifers',
+      farmId: 'farm-alder-creek',
+      name: 'Replacement Heifers',
+      species: 'Beef Cattle',
+      breed: 'Angus-Hereford Cross',
+      headCount: 12,
+      paddockId: 'fld-alfalfa',
+      status: 'healthy',
+      avgWeightLb: 790,
+      lastMoved: '2026-10-19',
+      nextMove: '2026-11-04',
+      waterStatus: 'Mobile stock tank full',
+      x: 0.44,
+      y: 0.65,
+      notes: 'Temporary electric cross-fence grazing aftermath strip post-harvest. Vaccinations up to date.'
+    },
+    {
+      id: 'herd-flock',
+      farmId: 'farm-alder-creek',
+      name: 'Pasture Laying Flock',
+      species: 'Poultry',
+      breed: 'Isa Brown & Barred Rock',
+      headCount: 120,
+      paddockId: 'fld-orchard',
+      status: 'watch',
+      avgWeightLb: 4.8,
+      lastMoved: '2026-10-14',
+      nextMove: '2026-10-28',
+      waterStatus: 'Bell waterer line needs flush',
+      x: 0.255,
+      y: 0.905,
+      notes: 'Mobile chicken tractor rotating between apple alleys for pest cleanup. Predator apron verified.'
+    }
+  ],
+  livestockLogs: [
+    {
+      id: 'llog-1',
+      farmId: 'farm-alder-creek',
+      herdId: 'herd-angus',
+      date: '2026-10-16',
+      type: 'Health Check',
+      summary: 'Fall pour-on dewormer & pregnancy check complete',
+      detail: 'All 24 cows checked; 23 confirmed bred for March calving.'
+    },
+    {
+      id: 'llog-2',
+      farmId: 'farm-alder-creek',
+      herdId: 'herd-heifers',
+      date: '2026-10-19',
+      type: 'Rotation',
+      summary: 'Moved onto Creekside Alfalfa aftermath strip',
+      detail: 'Supplemented with dry grass hay to balance legume bloat risk.'
+    },
+    {
+      id: 'llog-3',
+      farmId: 'farm-alder-creek',
+      herdId: 'herd-flock',
+      date: '2026-10-14',
+      type: 'Move Tractor',
+      summary: 'Advanced 40 ft north in South Orchard row 6',
+      detail: 'Strong egg count (98/day avg). Flush bell line filter this week.'
+    }
+  ],
+  observations: [
+    {
+      id: 'obs-1',
+      farmId: 'farm-alder-creek',
+      captureId: 'cap-2026-08',
+      fieldId: 'fld-pivot',
+      title: 'Pivot nozzle dry wedge',
+      category: 'Irrigation',
+      severity: 'urgent',
+      status: 'resolved',
+      date: '2026-08-22',
+      x: 0.352,
+      y: 0.225,
+      notes: 'Distinct tan wedge spotted from drone orthomosaic. Replaced 6 clogged drop regulators on span 4.'
+    },
+    {
+      id: 'obs-2',
+      farmId: 'farm-alder-creek',
+      captureId: 'cap-2026-08',
+      fieldId: 'fld-pond',
+      title: 'Pond shoreline drawdown',
+      category: 'Water',
+      severity: 'watch',
+      status: 'open',
+      date: '2026-08-22',
+      x: 0.194,
+      y: 0.565,
+      notes: 'Exposed muddy rim on east bank (~14 ft horizontal recession). Check inflow creek gate after first fall storms.'
+    },
+    {
+      id: 'obs-3',
+      farmId: 'farm-alder-creek',
+      captureId: 'cap-2026-02',
+      fieldId: 'fld-wheat',
+      title: 'Standing winter thaw water',
+      category: 'Drainage',
+      severity: 'watch',
+      status: 'open',
+      date: '2026-02-14',
+      x: 0.775,
+      y: 0.205,
+      notes: 'Surface ponding pocket visible in February flight. Mark for shallow lateral drain before next winter wheat seeding.'
+    },
+    {
+      id: 'obs-4',
+      farmId: 'farm-alder-creek',
+      captureId: 'cap-2026-10',
+      fieldId: 'fld-pasture',
+      title: 'Mineral feeder & gate rutting',
+      category: 'Livestock',
+      severity: 'watch',
+      status: 'open',
+      date: '2026-10-18',
+      x: 0.775,
+      y: 0.755,
+      notes: 'Noticeable tire/hoof wear at track fork. Add crushed gravel pad before wet winter feeding begins.'
+    },
+    {
+      id: 'obs-5',
+      farmId: 'farm-alder-creek',
+      captureId: 'cap-2026-04',
+      fieldId: null,
+      title: 'Creek culvert brush clearing',
+      category: 'Infrastructure',
+      severity: 'healthy',
+      status: 'resolved',
+      date: '2026-04-22',
+      x: 0.495,
+      y: 0.482,
+      notes: 'Cleared downed willow limbs on north side of crossing culvert to keep storm flow unobstructed.'
+    },
+    {
+      id: 'obs-6',
+      farmId: 'farm-alder-creek',
+      captureId: 'cap-2026-10',
+      fieldId: 'fld-alfalfa',
+      title: '34 round bales staged',
+      category: 'Harvest',
+      severity: 'healthy',
+      status: 'resolved',
+      date: '2026-10-18',
+      x: 0.41,
+      y: 0.735,
+      notes: 'Final hay cutting counted directly from Oct 18 drone pass. Ready to stack under south pole barn.'
+    },
+    {
+      id: 'obs-7',
+      farmId: 'farm-alder-creek',
+      captureId: 'cap-2026-07',
+      fieldId: 'fld-orchard',
+      title: 'Orchard drip header pressure',
+      category: 'Irrigation',
+      severity: 'healthy',
+      status: 'open',
+      date: '2026-07-10',
+      x: 0.135,
+      y: 0.84,
+      notes: 'Small pressure drop on row 8 riser. Schedule gasket swap during winter pruning window.'
+    }
+  ],
+  cropLogs: [
+    {
+      id: 'clog-1',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-wheat',
+      date: '2026-10-12',
+      activity: 'Tillage',
+      input: 'Disk ripper pass (8 in)',
+      qty: '104 ac',
+      notes: 'Prepares seedbed cleanly while soil moisture is balanced.'
+    },
+    {
+      id: 'clog-2',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-pivot',
+      date: '2026-09-28',
+      activity: 'Harvest',
+      input: 'Grain combine',
+      qty: '214 bu/ac avg',
+      notes: 'Yield slightly dipped only inside the Aug nozzle-stress sector.'
+    },
+    {
+      id: 'clog-3',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-alfalfa',
+      date: '2026-10-15',
+      activity: 'Baling',
+      input: '4th cutting',
+      qty: '34 round bales',
+      notes: 'Cured at 14% moisture before light rain arrived.'
+    },
+    {
+      id: 'clog-4',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-pivot',
+      date: '2026-08-25',
+      activity: 'Irrigation Repair',
+      input: 'Drop nozzles #14–19',
+      qty: '6 units',
+      notes: 'Replaced regulators flagged by the Aug 22 aerial stress flight.'
+    }
+  ],
+  tasks: [
+    {
+      id: 'tsk-1',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-pasture',
+      title: 'Lay gravel pad at east gate fork',
+      category: 'Livestock',
+      due: '2026-11-02',
+      priority: 'high',
+      done: false,
+      notes: 'Prevents mud rutting around mineral feeder before November rains.'
+    },
+    {
+      id: 'tsk-2',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-wheat',
+      title: 'Flag low drainage pocket with GPS stakes',
+      category: 'Drainage',
+      due: '2026-11-06',
+      priority: 'medium',
+      done: false,
+      notes: 'Use February thaw capture as reference for lateral tile line.'
+    },
+    {
+      id: 'tsk-3',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-pond',
+      title: 'Inspect west pond inflow gauge',
+      category: 'Water',
+      due: '2026-10-30',
+      priority: 'medium',
+      done: false,
+      notes: 'Log recharge rate after first 1.5 in storm event.'
+    },
+    {
+      id: 'tsk-4',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-alfalfa',
+      title: 'Haul 34 round bales to south barn',
+      category: 'Harvest',
+      due: '2026-10-27',
+      priority: 'high',
+      done: false,
+      notes: 'Stack bottom row on pallets for airflow.'
+    },
+    {
+      id: 'tsk-5',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-orchard',
+      title: 'Flush poultry bell waterer filter',
+      category: 'Livestock',
+      due: '2026-10-29',
+      priority: 'low',
+      done: false,
+      notes: 'Check line pressure on orchard row 8 riser at the same time.'
+    },
+    {
+      id: 'tsk-6',
+      farmId: 'farm-alder-creek',
+      fieldId: 'fld-pivot',
+      title: 'Clear clogged pivot nozzles (span 4)',
+      category: 'Irrigation',
+      due: '2026-08-25',
+      priority: 'high',
+      done: true,
+      notes: 'Completed immediately after aerial review caught the SE stress wedge.'
+    }
+  ]
+};

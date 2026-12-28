@@ -1,0 +1,2266 @@
+/* Main Acreline application controller */
+(function () {
+  const { loadState, saveState, resetState, exportJSON, fieldAcres, distanceMeters } = window.AcrelineStorage;
+
+  const state = {
+    data: null,
+    view: 'map',
+    itab: 'field', // field | flight | notes
+    primaryCaptureId: 'cap-2026-04',
+    compareCaptureId: 'cap-2026-08',
+    selectedFieldId: 'fld-pivot',
+    selectedObsId: null,
+    selectedHerdId: null,
+    notesFilter: 'all',
+    playing: false,
+    playTimer: null,
+    deferredInstallPrompt: null,
+    fieldScoreCache: new Map() // `${capId}|${fieldId}` -> { vari, score }
+  };
+
+  let map = null;
+  let geoMap = null;
+  let syncTimer = null;
+
+  function isGeoMode() {
+    return activeFarm()?.mapType === 'satellite';
+  }
+
+  const $ = (id) => document.getElementById(id);
+
+  function uid(prefix) {
+    return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function escapeHTML(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return '—';
+    const d = new Date(`${iso}T12:00:00`);
+    if (isNaN(d)) return iso;
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function fmtShort(iso) {
+    if (!iso) return '—';
+    const d = new Date(`${iso}T12:00:00`);
+    if (isNaN(d)) return iso;
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+
+  function toast(msg) {
+    const region = $('toast-region');
+    const div = document.createElement('div');
+    div.className = 'toast';
+    div.textContent = msg;
+    region.appendChild(div);
+    setTimeout(() => div.remove(), 2900);
+  }
+
+  function activeFarm() {
+    return state.data.farms.find((f) => f.id === state.data.activeFarmId) || state.data.farms[0];
+  }
+
+  function farmCaptures() {
+    const fid = activeFarm()?.id;
+    return state.data.captures
+      .filter((c) => c.farmId === fid)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  function farmFields() {
+    const fid = activeFarm()?.id;
+    return state.data.fields.filter((f) => f.farmId === fid);
+  }
+
+  function farmObs() {
+    const fid = activeFarm()?.id;
+    return state.data.observations
+      .filter((o) => o.farmId === fid)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  function farmHerds() {
+    const fid = activeFarm()?.id;
+    return state.data.livestock.filter((h) => h.farmId === fid);
+  }
+
+  function farmLivestockLogs() {
+    const fid = activeFarm()?.id;
+    return state.data.livestockLogs
+      .filter((l) => l.farmId === fid)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  function farmCropLogs() {
+    const fid = activeFarm()?.id;
+    return state.data.cropLogs
+      .filter((l) => l.farmId === fid)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  function farmTasks() {
+    const fid = activeFarm()?.id;
+    return state.data.tasks
+      .filter((t) => t.farmId === fid)
+      .sort((a, b) => Number(a.done) - Number(b.done) || (a.due || '').localeCompare(b.due || ''));
+  }
+
+  function currentCapture() {
+    const caps = farmCaptures();
+    return caps.find((c) => c.id === state.primaryCaptureId) || caps[caps.length - 1] || null;
+  }
+
+  function compareCapture() {
+    const caps = farmCaptures();
+    return caps.find((c) => c.id === state.compareCaptureId) || caps[0] || null;
+  }
+
+  function updateSyncBadge(status, label) {
+    const pill = $('btn-cloud-sync');
+    const txt = $('sync-status-text');
+    if (!pill || !txt) return;
+    pill.classList.remove('synced', 'syncing');
+    if (status === 'synced') pill.classList.add('synced');
+    if (status === 'syncing') pill.classList.add('syncing');
+    txt.textContent = label;
+  }
+
+  async function runCloudSync(manual = false) {
+    if (!window.AcrelineCloud?.isConfigured() || !window.AcrelineCloud?.getSession()) {
+      updateSyncBadge('local', 'Local');
+      return;
+    }
+    if (!navigator.onLine) {
+      updateSyncBadge('local', 'Offline');
+      return;
+    }
+    updateSyncBadge('syncing', 'Syncing…');
+    try {
+      await window.AcrelineCloud.syncAll(state.data);
+      await saveState(state.data);
+      updateSyncBadge('synced', 'Synced');
+      if (manual) {
+        renderAll();
+        toast('Synced farm records & drone photos with cloud');
+      }
+    } catch (err) {
+      updateSyncBadge('local', 'Sync Error');
+      if (manual) toast(err.message || 'Cloud sync failed');
+    }
+  }
+
+  function scheduleAutoSync() {
+    if (!window.AcrelineCloud?.isConfigured() || !window.AcrelineCloud?.getSession()) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => runCloudSync(false), 1800);
+  }
+
+  async function persist() {
+    await saveState(state.data);
+    scheduleAutoSync();
+  }
+
+  function statusBadge(status, labelOverride) {
+    const mapCls = {
+      healthy: 'badge-healthy',
+      watch: 'badge-watch',
+      urgent: 'badge-urgent',
+      water: 'badge-water',
+      open: 'badge-watch',
+      resolved: 'badge-neutral'
+    };
+    const cls = mapCls[status] || 'badge-neutral';
+    const text = labelOverride || (status ? status.charAt(0).toUpperCase() + status.slice(1) : 'Note');
+    return `<span class="badge ${cls}">${escapeHTML(text)}</span>`;
+  }
+
+  /* Compute real canopy history for a field across every capture using offscreen pixel analysis */
+  async function computeFieldHistory(field) {
+    const caps = farmCaptures();
+    const series = [];
+    for (const c of caps) {
+      const key = `${c.id}|${field.id}`;
+      let res = state.fieldScoreCache.get(key);
+      if (res === undefined) {
+        const analysis = await window.AcrelineVeg.analyzeCapture(c);
+        res = analysis ? window.AcrelineVeg.fieldScore(analysis, field) : null;
+        state.fieldScoreCache.set(key, res);
+      }
+      series.push({
+        captureId: c.id,
+        date: c.date,
+        shortDate: c.shortDate || fmtShort(c.date),
+        label: c.label,
+        score: res ? res.score : null,
+        vari: res ? res.vari : null
+      });
+    }
+    return series;
+  }
+
+  function renderSparklineSVG(series, activeCaptureId) {
+    const valid = series.filter((s) => s.score !== null);
+    if (!valid.length) return '<p class="insp-sub">Upload aerial photos to compute canopy trend.</p>';
+    const W = 280, H = 82, padX = 20, padTop = 14, padBot = 22;
+    const min = Math.max(0, Math.min(...valid.map((s) => s.score)) - 10);
+    const max = Math.min(100, Math.max(...valid.map((s) => s.score)) + 10);
+    const range = Math.max(15, max - min);
+
+    const pts = series.map((s, i) => {
+      const x = series.length === 1 ? W / 2 : padX + (i / (series.length - 1)) * (W - padX * 2);
+      const y = s.score === null ? H / 2 : padTop + (1 - (s.score - min) / range) * (H - padTop - padBot);
+      return { ...s, x, y };
+    });
+
+    const lineD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const areaD = `${lineD} L${pts[pts.length - 1].x.toFixed(1)},${H - padBot} L${pts[0].x.toFixed(1)},${H - padBot} Z`;
+
+    return `
+      <svg class="spark-svg" viewBox="0 0 ${W} ${H}" aria-label="Historical canopy index chart">
+        <defs>
+          <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#2D5A3D" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="#2D5A3D" stop-opacity="0.02"/>
+          </linearGradient>
+        </defs>
+        <path d="${areaD}" fill="url(#sparkFill)" />
+        <path d="${lineD}" fill="none" stroke="#2D5A3D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        ${pts.map((p) => {
+          const act = p.captureId === activeCaptureId;
+          return `
+            <g class="spark-pt" data-cap="${escapeHTML(p.captureId)}" style="cursor:pointer">
+              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${act ? 5.2 : 3.6}" fill="${act ? '#B97324' : '#FFFFFF'}" stroke="${act ? '#FFFFFF' : '#2D5A3D'}" stroke-width="${act ? 2 : 1.8}" />
+              ${act ? `<text x="${p.x.toFixed(1)}" y="${(p.y - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" font-family="IBM Plex Mono, monospace" fill="#1C241E">${p.score}</text>` : ''}
+              <text x="${p.x.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="9" font-family="IBM Plex Mono, monospace" fill="${act ? '#1C241E' : '#727F76'}" font-weight="${act ? '700' : '500'}">${escapeHTML(p.shortDate.replace(' ', ' '))}</text>
+            </g>
+          `;
+        }).join('')}
+      </svg>
+    `;
+  }
+
+  /* ==================== RENDERING ==================== */
+  function renderTopbar() {
+    const sel = $('farm-select');
+    const farms = state.data.farms;
+    sel.innerHTML = farms.map((f) => `<option value="${escapeHTML(f.id)}" ${f.id === state.data.activeFarmId ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('') +
+      `<option value="__new__">+ New Farm…</option>`;
+
+    const farm = activeFarm();
+    const caps = farmCaptures();
+    const fields = farmFields();
+    const mappedAcres = fields.filter((f) => f.kind !== 'water').reduce((sum, f) => sum + fieldAcres(f, farm), 0);
+    $('topbar-acres').textContent = `${Math.round(mappedAcres || farm.totalAcres)} ac mapped`;
+    $('topbar-coords').textContent = farm.coords || 'Custom grid';
+    $('topbar-captures').textContent = `${caps.length} aerial ${caps.length === 1 ? 'flight' : 'flights'}`;
+
+    const openAlerts = farmObs().filter((o) => o.status !== 'resolved').length;
+    const openTasks = farmTasks().filter((t) => !t.done).length;
+    const badgeCount = openAlerts + openTasks;
+    for (const id of ['nav-open-badge', 'bnav-open-badge']) {
+      const b = $(id);
+      b.hidden = badgeCount === 0;
+      b.textContent = String(badgeCount);
+    }
+  }
+
+  function syncMap() {
+    const farm = activeFarm();
+    const pCap = currentCapture();
+    const cCap = compareCapture();
+    if (!farm || !map) return;
+
+    const geo = isGeoMode();
+    $('map-viewport').hidden = geo;
+    $('geo-stage').hidden = !geo;
+
+    const payload = {
+      farm,
+      primaryCapture: pCap,
+      compareCapture: cCap,
+      fields: farmFields(),
+      observations: farmObs(),
+      livestock: farmHerds(),
+      selectedFieldId: state.selectedFieldId,
+      selectedObsId: state.selectedObsId
+    };
+
+    if (geo && geoMap) {
+      geoMap.updateData(payload);
+      geoMap.invalidate();
+      const bar = $('geo-drone-bar');
+      if (bar) bar.hidden = !(pCap && pCap.src && geoMap.showDroneOverlay);
+    } else {
+      map.updateData(payload);
+    }
+
+    $('stamp-primary-text').textContent = pCap ? `${fmtDate(pCap.date)} · ${pCap.label}` : 'No aerial photo';
+    $('stamp-compare-text').textContent = cCap ? `${fmtDate(cCap.date)} · ${cCap.label}` : 'No compare photo';
+    $('stamp-side-text').textContent = cCap ? `${fmtDate(cCap.date)} · ${cCap.label}` : 'No compare photo';
+    $('compare-date-short').textContent = cCap ? `vs ${fmtShort(cCap.date)}` : 'Compare';
+  }
+
+  function renderTimelineDock() {
+    const caps = farmCaptures();
+    const strip = $('timeline-filmstrip');
+    strip.innerHTML = caps.map((c) => {
+      const isActive = c.id === state.primaryCaptureId;
+      const isComp = map.compareMode !== 'single' && c.id === state.compareCaptureId;
+      return `
+        <button class="film-card${isActive ? ' active' : ''}${isComp ? ' is-compare' : ''}" data-cap-id="${escapeHTML(c.id)}" role="option" aria-selected="${isActive}">
+          <div class="film-thumb-wrap">
+            <img class="film-thumb" src="${escapeHTML(c.thumb || c.src)}" alt="${escapeHTML(c.label)}" loading="lazy" />
+            ${isActive ? '<span class="film-tag">Active</span>' : isComp ? '<span class="film-tag" style="background:#B97324">Compare</span>' : ''}
+          </div>
+          <div class="film-meta">
+            <span class="film-date mono">${escapeHTML(c.shortDate || fmtShort(c.date))}</span>
+            <span class="film-season">${escapeHTML(c.label)}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    strip.querySelectorAll('.film-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stopTimelapse();
+        state.primaryCaptureId = btn.dataset.capId;
+        renderAllMapUI();
+      });
+    });
+
+    const compSelect = $('select-compare-capture');
+    compSelect.innerHTML = caps.map((c) => `<option value="${escapeHTML(c.id)}" ${c.id === state.compareCaptureId ? 'selected' : ''}>${escapeHTML(fmtDate(c.date))} — ${escapeHTML(c.label)}</option>`).join('');
+  }
+
+  async function renderInspector() {
+    const body = $('inspector-body');
+    const farm = activeFarm();
+    const pCap = currentCapture();
+    const fields = farmFields();
+
+    if (state.itab === 'flight') {
+      if (!pCap) {
+        body.innerHTML = `<div class="insp-card"><p class="insp-sub">No aerial flights uploaded yet.</p><button class="btn btn-primary btn-sm" id="insp-add-photo">Import First Photo</button></div>`;
+        body.querySelector('#insp-add-photo')?.addEventListener('click', () => openUploadModal());
+        return;
+      }
+      body.innerHTML = `
+        <div class="insp-card">
+          <div class="insp-field-head">
+            <div>
+              <h3 class="insp-title">${escapeHTML(pCap.label)}</h3>
+              <p class="insp-sub mono">${escapeHTML(fmtDate(pCap.date))}</p>
+            </div>
+            <span class="badge badge-brand">${escapeHTML(pCap.source || 'Aerial')}</span>
+          </div>
+          <img src="${escapeHTML(pCap.thumb || pCap.src)}" alt="${escapeHTML(pCap.label)}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:9px;margin-top:10px;" />
+          <div class="insp-stats">
+            <div class="stat-mini"><div class="stat-mini-label">Altitude</div><div class="stat-mini-val mono">${pCap.altitudeFt || 360} ft</div></div>
+            <div class="stat-mini"><div class="stat-mini-label">Rain (30d)</div><div class="stat-mini-val mono">${pCap.rainfallIn ?? '—'} in</div></div>
+            <div class="stat-mini"><div class="stat-mini-label">Temp</div><div class="stat-mini-val mono">${pCap.tempF ?? '—'}°F</div></div>
+          </div>
+          <p class="insp-sub" style="margin-top:10px;">${escapeHTML(pCap.notes || 'No flight notes added.')}</p>
+        </div>
+
+        <div class="insp-card">
+          <div class="section-label">Image Alignment (Overlay Fine-Tune)</div>
+          <div class="field-group"><label>Horizontal Offset <span class="mono" id="align-x-val">${((pCap.offsetX || 0) * 100).toFixed(1)}%</span></label>
+            <input type="range" min="-0.2" max="0.2" step="0.002" value="${pCap.offsetX || 0}" id="align-x" /></div>
+          <div class="field-group" style="margin-top:6px;"><label>Vertical Offset <span class="mono" id="align-y-val">${((pCap.offsetY || 0) * 100).toFixed(1)}%</span></label>
+            <input type="range" min="-0.2" max="0.2" step="0.002" value="${pCap.offsetY || 0}" id="align-y" /></div>
+          <div class="field-group" style="margin-top:6px;"><label>Scale <span class="mono" id="align-s-val">${(pCap.scale || 1).toFixed(2)}×</span></label>
+            <input type="range" min="0.5" max="1.6" step="0.005" value="${pCap.scale || 1}" id="align-s" /></div>
+          <div class="field-group" style="margin-top:6px;"><label>Rotation <span class="mono" id="align-r-val">${(pCap.rotation || 0).toFixed(1)}°</span></label>
+            <input type="range" min="-180" max="180" step="0.5" value="${pCap.rotation || 0}" id="align-r" /></div>
+          <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+            <button class="btn btn-xs btn-ghost" id="align-reset">Reset</button>
+            <button class="btn btn-xs btn-primary" id="align-upload">Add Drone Photo</button>
+          </div>
+        </div>
+      `;
+      const updateAlign = async () => {
+        pCap.offsetX = parseFloat(body.querySelector('#align-x').value);
+        pCap.offsetY = parseFloat(body.querySelector('#align-y').value);
+        pCap.scale = parseFloat(body.querySelector('#align-s').value);
+        pCap.rotation = parseFloat(body.querySelector('#align-r').value);
+        body.querySelector('#align-x-val').textContent = `${(pCap.offsetX * 100).toFixed(1)}%`;
+        body.querySelector('#align-y-val').textContent = `${(pCap.offsetY * 100).toFixed(1)}%`;
+        body.querySelector('#align-s-val').textContent = `${pCap.scale.toFixed(2)}×`;
+        body.querySelector('#align-r-val').textContent = `${pCap.rotation.toFixed(1)}°`;
+        if (isGeoMode() && geoMap) geoMap.renderDroneOverlay();
+        else map._applyTransform();
+        await persist();
+      };
+      ['#align-x', '#align-y', '#align-s', '#align-r'].forEach((s) => body.querySelector(s)?.addEventListener('input', updateAlign));
+      body.querySelector('#align-reset')?.addEventListener('click', async () => {
+        pCap.offsetX = 0; pCap.offsetY = 0; pCap.scale = 1; pCap.rotation = 0;
+        await persist();
+        renderInspector();
+        if (isGeoMode() && geoMap) geoMap.renderDroneOverlay();
+        else map._applyTransform();
+      });
+      body.querySelector('#align-upload')?.addEventListener('click', () => openUploadModal());
+      return;
+    }
+
+    if (state.itab === 'notes') {
+      const obsList = farmObs();
+      body.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="section-label" style="margin:0;">Scouting Pins (${obsList.length})</span>
+          <button class="btn btn-xs btn-primary" id="insp-new-pin">+ Drop Pin</button>
+        </div>
+        <div class="field-list-compact">
+          ${obsList.map((o) => `
+            <div class="field-row-btn${o.id === state.selectedObsId ? ' selected' : ''}" data-obs-id="${escapeHTML(o.id)}">
+              <div class="row-main">
+                <div class="row-title">${escapeHTML(o.title)}</div>
+                <div class="row-meta">${escapeHTML(o.category)} · ${escapeHTML(fmtShort(o.date))}</div>
+                <div class="row-meta" style="margin-top:3px;">${escapeHTML(o.notes)}</div>
+              </div>
+              <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
+                ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : o.severity)}
+                <button class="btn btn-xs btn-ghost obs-toggle-btn" data-oid="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+      body.querySelector('#insp-new-pin')?.addEventListener('click', () => activateTool('pin'));
+      body.querySelectorAll('[data-obs-id]').forEach((row) => {
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('.obs-toggle-btn')) return;
+          const o = obsList.find((x) => x.id === row.dataset.obsId);
+          if (!o) return;
+          state.selectedObsId = o.id;
+          if (o.captureId) state.primaryCaptureId = o.captureId;
+          map.focusPoint(o.x, o.y, 2.2);
+          renderAllMapUI();
+        });
+      });
+      body.querySelectorAll('.obs-toggle-btn').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const o = state.data.observations.find((x) => x.id === btn.dataset.oid);
+          if (!o) return;
+          o.status = o.status === 'resolved' ? 'open' : 'resolved';
+          await persist();
+          renderAll();
+          toast(o.status === 'resolved' ? 'Marked observation resolved' : 'Reopened observation');
+        });
+      });
+      return;
+    }
+
+    // Default tab: Overview / selected field
+    const field = fields.find((f) => f.id === state.selectedFieldId) || fields[0];
+    const herdsHere = field ? farmHerds().filter((h) => h.paddockId === field.id) : [];
+    const acres = field ? fieldAcres(field, farm) : 0;
+
+    body.innerHTML = `
+      ${field ? `
+        <div class="insp-card">
+          <div class="insp-field-head">
+            <div>
+              <h3 class="insp-title"><span class="field-swatch" style="background:${escapeHTML(field.color)}"></span>${escapeHTML(field.name)}</h3>
+              <p class="insp-sub">${escapeHTML(field.crop)} · ${escapeHTML(field.variety || field.stage)}</p>
+            </div>
+            ${statusBadge(field.status)}
+          </div>
+          <div class="insp-stats">
+            <div class="stat-mini"><div class="stat-mini-label">Area</div><div class="stat-mini-val mono">${acres.toFixed(1)} ac</div></div>
+            <div class="stat-mini"><div class="stat-mini-label">Canopy</div><div class="stat-mini-val mono" id="insp-canopy-score">…</div></div>
+            <div class="stat-mini"><div class="stat-mini-label">Yield</div><div class="stat-mini-val" style="font-size:12.5px;">${escapeHTML(field.expectedYield || '—')}</div></div>
+          </div>
+          <p class="insp-sub" style="margin-top:9px;">${escapeHTML(field.notes || '')}</p>
+          ${herdsHere.length ? `<div style="margin-top:9px;padding:7px 9px;border-radius:8px;background:var(--brand-soft);font-size:12px;font-weight:600;color:var(--brand);">Grazing here: ${herdsHere.map((h) => `${escapeHTML(h.name)} (${h.headCount} hd)`).join(', ')}</div>` : ''}
+          <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+            <button class="btn btn-xs btn-ghost" id="insp-focus-field">Zoom to Field</button>
+            <button class="btn btn-xs btn-ghost" id="insp-edit-field">Edit</button>
+            <button class="btn btn-xs btn-primary" id="insp-add-crop-log">+ Crop Note</button>
+          </div>
+        </div>
+
+        <div class="spark-box" id="insp-spark-box">
+          <div class="spark-head">
+            <span>Canopy Trend Across Flights</span>
+            <span class="mono" style="color:var(--ink-3);">VARI (RGB)</span>
+          </div>
+          <div id="insp-spark-slot"><p class="insp-sub">Analyzing aerial pixels…</p></div>
+        </div>
+      ` : ''}
+
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span class="section-label" style="margin:0;">All Mapped Parcels (${fields.length})</span>
+          <button class="btn btn-xs btn-ghost" id="insp-draw-new">+ Draw</button>
+        </div>
+        <div class="field-list-compact">
+          ${fields.map((f) => `
+            <button class="field-row-btn${f.id === field?.id ? ' selected' : ''}" data-fid="${escapeHTML(f.id)}">
+              <div class="row-main">
+                <div class="row-title"><span class="field-swatch" style="background:${escapeHTML(f.color)};margin:0;"></span>${escapeHTML(f.name)}</div>
+                <div class="row-meta">${escapeHTML(f.crop)} · ${fieldAcres(f, farm).toFixed(1)} ac</div>
+              </div>
+              ${statusBadge(f.status)}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    body.querySelector('#insp-focus-field')?.addEventListener('click', () => field && map.focusField(field));
+    body.querySelector('#insp-edit-field')?.addEventListener('click', () => field && openFieldModal(field));
+    body.querySelector('#insp-add-crop-log')?.addEventListener('click', () => openCropLogModal(field?.id));
+    body.querySelector('#insp-draw-new')?.addEventListener('click', () => activateTool('draw'));
+    body.querySelectorAll('[data-fid]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.selectedFieldId = b.dataset.fid;
+        const chosen = farmFields().find((f) => f.id === state.selectedFieldId);
+        if (chosen) map.focusField(chosen);
+        renderAllMapUI();
+      });
+    });
+
+    if (field) {
+      const series = await computeFieldHistory(field);
+      const slot = body.querySelector('#insp-spark-slot');
+      const scoreEl = body.querySelector('#insp-canopy-score');
+      if (slot && state.selectedFieldId === field.id) {
+        slot.innerHTML = renderSparklineSVG(series, state.primaryCaptureId);
+        slot.querySelectorAll('.spark-pt').forEach((pt) => {
+          pt.addEventListener('click', () => {
+            state.primaryCaptureId = pt.dataset.cap;
+            renderAllMapUI();
+          });
+        });
+      }
+      if (scoreEl && state.selectedFieldId === field.id) {
+        const cur = series.find((s) => s.captureId === state.primaryCaptureId);
+        scoreEl.textContent = cur && cur.score !== null ? `${cur.score}/100` : '—';
+      }
+    }
+  }
+
+  function renderTimelineView() {
+    const caps = farmCaptures().slice().reverse();
+    const grid = $('timeline-grid');
+    grid.innerHTML = caps.map((c) => `
+      <article class="capture-card">
+        <div class="capture-img-wrap">
+          <img src="${escapeHTML(c.src)}" alt="${escapeHTML(c.label)}" loading="lazy" />
+          <span class="capture-date-chip">${escapeHTML(fmtDate(c.date))}</span>
+        </div>
+        <div class="capture-card-body">
+          <div class="card-title-row">
+            <h3 class="card-title">${escapeHTML(c.label)}</h3>
+            <span class="badge badge-brand">${escapeHTML(c.source || 'Aerial')}</span>
+          </div>
+          <p class="insp-sub">${escapeHTML(c.notes || 'No flight notes recorded.')}</p>
+          <div class="kv-grid">
+            <div><div class="kv-label">Altitude</div><div class="kv-val mono">${c.altitudeFt || 360} ft</div></div>
+            <div><div class="kv-label">Resolution</div><div class="kv-val mono">${c.gsdCm || 2.8} cm/px</div></div>
+            <div><div class="kv-label">Rainfall (30d)</div><div class="kv-val mono">${c.rainfallIn ?? '—'} in</div></div>
+            <div><div class="kv-label">Temp</div><div class="kv-val mono">${c.tempF ?? '—'}°F</div></div>
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-primary btn-xs cap-open-btn" data-id="${escapeHTML(c.id)}">Open on Map</button>
+            <button class="btn btn-ghost btn-xs cap-comp-btn" data-id="${escapeHTML(c.id)}">Split Compare</button>
+            ${caps.length > 1 ? `<button class="btn btn-ghost btn-xs cap-del-btn" data-id="${escapeHTML(c.id)}" title="Delete capture"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>` : ''}
+          </div>
+        </div>
+      </article>
+    `).join('');
+
+    grid.querySelectorAll('.cap-open-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.primaryCaptureId = b.dataset.id;
+        setView('map');
+        setCompareMode('single');
+      });
+    });
+    grid.querySelectorAll('.cap-comp-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.compareCaptureId = b.dataset.id;
+        if (state.primaryCaptureId === b.dataset.id) {
+          const other = farmCaptures().find((c) => c.id !== b.dataset.id);
+          if (other) state.primaryCaptureId = other.id;
+        }
+        setView('map');
+        setCompareMode('split');
+      });
+    });
+    grid.querySelectorAll('.cap-del-btn').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = b.dataset.id;
+        state.data.captures = state.data.captures.filter((c) => c.id !== id);
+        if (state.primaryCaptureId === id) state.primaryCaptureId = farmCaptures()[0]?.id || '';
+        if (state.compareCaptureId === id) state.compareCaptureId = farmCaptures()[0]?.id || '';
+        state.fieldScoreCache.clear();
+        await persist();
+        renderAll();
+        toast('Removed aerial capture');
+      });
+    });
+  }
+
+  function renderCropsView() {
+    const farm = activeFarm();
+    const fields = farmFields();
+    const logs = farmCropLogs();
+    const totalAcres = fields.filter((f) => f.kind !== 'water').reduce((s, f) => s + fieldAcres(f, farm), 0);
+    const cropFields = fields.filter((f) => f.kind === 'crop');
+
+    $('crops-summary').innerHTML = `
+      <div class="kpi-tile"><div class="kpi-label">Total Mapped Land</div><div class="kpi-val mono">${Math.round(totalAcres)} ac</div><div class="kpi-note">${fields.length} parcels tracked</div></div>
+      <div class="kpi-tile"><div class="kpi-label">Active Crop Fields</div><div class="kpi-val mono">${cropFields.length}</div><div class="kpi-note">Row crop, hay &amp; orchard</div></div>
+      <div class="kpi-tile"><div class="kpi-label">Operations Logged</div><div class="kpi-val mono">${logs.length}</div><div class="kpi-note">Seasonal field entries</div></div>
+      <div class="kpi-tile"><div class="kpi-label">Latest Flight</div><div class="kpi-val mono" style="font-size:17px;">${escapeHTML(fmtShort(farmCaptures().slice(-1)[0]?.date))}</div><div class="kpi-note">${escapeHTML(farmCaptures().slice(-1)[0]?.label || '')}</div></div>
+    `;
+
+    $('fields-grid').innerHTML = fields.map((f) => `
+      <article class="data-card">
+        <div class="data-card-body">
+          <div class="card-title-row">
+            <h3 class="card-title"><span class="field-swatch" style="background:${escapeHTML(f.color)}"></span>${escapeHTML(f.name)}</h3>
+            ${statusBadge(f.status)}
+          </div>
+          <div class="kv-grid">
+            <div><div class="kv-label">Crop / Use</div><div class="kv-val">${escapeHTML(f.crop)}</div></div>
+            <div><div class="kv-label">Area</div><div class="kv-val mono">${fieldAcres(f, farm).toFixed(1)} ac</div></div>
+            <div><div class="kv-label">Stage</div><div class="kv-val">${escapeHTML(f.stage || '—')}</div></div>
+            <div><div class="kv-label">Irrigation</div><div class="kv-val">${escapeHTML(f.irrigation || '—')}</div></div>
+            <div><div class="kv-label">Soil</div><div class="kv-val">${escapeHTML(f.soil || '—')}</div></div>
+            <div><div class="kv-label">Target Yield</div><div class="kv-val mono">${escapeHTML(f.expectedYield || '—')}</div></div>
+          </div>
+          <p class="insp-sub">${escapeHTML(f.notes || '')}</p>
+          <div class="card-actions">
+            <button class="btn btn-primary btn-xs fld-map-btn" data-id="${escapeHTML(f.id)}">View on Map</button>
+            <button class="btn btn-ghost btn-xs fld-edit-btn" data-id="${escapeHTML(f.id)}">Edit</button>
+            <button class="btn btn-ghost btn-xs fld-log-btn" data-id="${escapeHTML(f.id)}">+ Log Activity</button>
+          </div>
+        </div>
+      </article>
+    `).join('');
+
+    $('fields-grid').querySelectorAll('.fld-map-btn').forEach((b) => b.addEventListener('click', () => {
+      state.selectedFieldId = b.dataset.id;
+      setView('map');
+      const f = farmFields().find((x) => x.id === b.dataset.id);
+      if (f) setTimeout(() => map.focusField(f), 60);
+    }));
+    $('fields-grid').querySelectorAll('.fld-edit-btn').forEach((b) => b.addEventListener('click', () => {
+      const f = farmFields().find((x) => x.id === b.dataset.id);
+      if (f) openFieldModal(f);
+    }));
+    $('fields-grid').querySelectorAll('.fld-log-btn').forEach((b) => b.addEventListener('click', () => openCropLogModal(b.dataset.id)));
+
+    $('crop-logs-list').innerHTML = logs.length ? logs.map((l) => {
+      const f = fields.find((x) => x.id === l.fieldId);
+      return `
+        <div class="record-item">
+          <div class="record-content">
+            <div class="record-title">${escapeHTML(l.activity)} — ${escapeHTML(f?.name || 'Farm')}</div>
+            <p class="record-desc">${escapeHTML(l.input || '')}${l.qty ? ` · ${escapeHTML(l.qty)}` : ''}${l.notes ? ` — ${escapeHTML(l.notes)}` : ''}</p>
+            <div class="record-meta"><span class="mono">${escapeHTML(fmtDate(l.date))}</span></div>
+          </div>
+          <button class="btn btn-xs btn-ghost del-clog-btn" data-id="${escapeHTML(l.id)}"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>
+        </div>
+      `;
+    }).join('') : '<div class="insp-card"><p class="insp-sub">No crop activity logged yet.</p></div>';
+
+    $('crop-logs-list').querySelectorAll('.del-clog-btn').forEach((b) => b.addEventListener('click', async () => {
+      state.data.cropLogs = state.data.cropLogs.filter((l) => l.id !== b.dataset.id);
+      await persist();
+      renderCropsView();
+    }));
+  }
+
+  function renderLivestockView() {
+    const herds = farmHerds();
+    const fields = farmFields();
+    const logs = farmLivestockLogs();
+    const totalHead = herds.reduce((s, h) => s + Number(h.headCount || 0), 0);
+    const cattle = herds.filter((h) => /cattle/i.test(h.species)).reduce((s, h) => s + Number(h.headCount || 0), 0);
+
+    $('livestock-summary').innerHTML = `
+      <div class="kpi-tile"><div class="kpi-label">Active Herds &amp; Flocks</div><div class="kpi-val mono">${herds.length}</div><div class="kpi-note">Tracked on aerial paddocks</div></div>
+      <div class="kpi-tile"><div class="kpi-label">Total Animals</div><div class="kpi-val mono">${totalHead}</div><div class="kpi-note">${cattle} beef cattle</div></div>
+      <div class="kpi-tile"><div class="kpi-label">Next Rotation</div><div class="kpi-val mono" style="font-size:17px;">${escapeHTML(fmtShort(herds.map((h) => h.nextMove).filter(Boolean).sort()[0]))}</div><div class="kpi-note">Upcoming paddock move</div></div>
+    `;
+
+    $('livestock-grid').innerHTML = herds.map((h) => {
+      const pad = fields.find((f) => f.id === h.paddockId);
+      return `
+        <article class="data-card">
+          <div class="data-card-body">
+            <div class="card-title-row">
+              <div>
+                <h3 class="card-title">${escapeHTML(h.name)}</h3>
+                <div class="insp-sub">${escapeHTML(h.species)} · ${escapeHTML(h.breed || '')}</div>
+              </div>
+              ${statusBadge(h.status)}
+            </div>
+            <div class="kv-grid">
+              <div><div class="kv-label">Count</div><div class="kv-val mono">${h.headCount} head</div></div>
+              <div><div class="kv-label">Current Paddock</div><div class="kv-val">${escapeHTML(pad?.name || 'Unassigned')}</div></div>
+              <div><div class="kv-label">Last Moved</div><div class="kv-val mono">${escapeHTML(fmtShort(h.lastMoved))}</div></div>
+              <div><div class="kv-label">Next Move</div><div class="kv-val mono">${escapeHTML(fmtShort(h.nextMove))}</div></div>
+              <div style="grid-column:1/-1;"><div class="kv-label">Water / Fence</div><div class="kv-val">${escapeHTML(h.waterStatus || 'OK')}</div></div>
+            </div>
+            <p class="insp-sub">${escapeHTML(h.notes || '')}</p>
+            <div class="card-actions">
+              <button class="btn btn-primary btn-xs herd-map-btn" data-id="${escapeHTML(h.id)}">Show on Map</button>
+              <button class="btn btn-ghost btn-xs herd-move-btn" data-id="${escapeHTML(h.id)}">Rotate Paddock</button>
+              <button class="btn btn-ghost btn-xs herd-log-btn" data-id="${escapeHTML(h.id)}">+ Health Log</button>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    $('livestock-grid').querySelectorAll('.herd-map-btn').forEach((b) => b.addEventListener('click', () => {
+      const h = herds.find((x) => x.id === b.dataset.id);
+      if (!h) return;
+      state.selectedFieldId = h.paddockId || state.selectedFieldId;
+      setView('map');
+      setTimeout(() => map.focusPoint(h.x, h.y, 2.2), 60);
+    }));
+    $('livestock-grid').querySelectorAll('.herd-move-btn').forEach((b) => b.addEventListener('click', () => {
+      const h = herds.find((x) => x.id === b.dataset.id);
+      if (h) openRotateHerdModal(h);
+    }));
+    $('livestock-grid').querySelectorAll('.herd-log-btn').forEach((b) => b.addEventListener('click', () => {
+      const h = herds.find((x) => x.id === b.dataset.id);
+      if (h) openLivestockLogModal(h);
+    }));
+
+    $('livestock-logs-list').innerHTML = logs.length ? logs.map((l) => {
+      const h = herds.find((x) => x.id === l.herdId);
+      return `
+        <div class="record-item">
+          <div class="record-content">
+            <div class="record-title">${escapeHTML(l.summary)}</div>
+            <p class="record-desc">${escapeHTML(l.detail || '')}</p>
+            <div class="record-meta">
+              <span class="badge badge-brand">${escapeHTML(l.type)}</span>
+              <span>${escapeHTML(h?.name || 'Herd')}</span>
+              <span class="mono">${escapeHTML(fmtDate(l.date))}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('') : '<div class="insp-card"><p class="insp-sub">No grazing or health logs recorded yet.</p></div>';
+  }
+
+  function renderNotesView() {
+    const f = state.notesFilter;
+    const obsAll = farmObs();
+    const obsFiltered = f === 'tasks' ? [] : obsAll.filter((o) => {
+      if (f === 'open') return o.status !== 'resolved';
+      if (f === 'resolved') return o.status === 'resolved';
+      return true;
+    });
+
+    const fields = farmFields();
+    $('observations-list').innerHTML = obsFiltered.length ? obsFiltered.map((o) => {
+      const fld = fields.find((x) => x.id === o.fieldId);
+      return `
+        <div class="record-item${o.status === 'resolved' ? ' done' : ''}">
+          <div class="record-content">
+            <div class="record-title">${escapeHTML(o.title)}</div>
+            <p class="record-desc">${escapeHTML(o.notes)}</p>
+            <div class="record-meta">
+              ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : o.severity)}
+              <span>${escapeHTML(o.category)}</span>
+              ${fld ? `<span>· ${escapeHTML(fld.name)}</span>` : ''}
+              <span class="mono">· ${escapeHTML(fmtDate(o.date))}</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <button class="btn btn-xs btn-primary obs-locate-btn" data-id="${escapeHTML(o.id)}">Locate</button>
+            <button class="btn btn-xs btn-ghost obs-res-btn" data-id="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Done'}</button>
+          </div>
+        </div>
+      `;
+    }).join('') : '<div class="insp-card"><p class="insp-sub">No matching aerial observations.</p></div>';
+
+    $('observations-list').querySelectorAll('.obs-locate-btn').forEach((b) => b.addEventListener('click', () => {
+      const o = obsAll.find((x) => x.id === b.dataset.id);
+      if (!o) return;
+      state.selectedObsId = o.id;
+      if (o.captureId) state.primaryCaptureId = o.captureId;
+      setView('map');
+      setTimeout(() => map.focusPoint(o.x, o.y, 2.3), 60);
+    }));
+    $('observations-list').querySelectorAll('.obs-res-btn').forEach((b) => b.addEventListener('click', async () => {
+      const o = state.data.observations.find((x) => x.id === b.dataset.id);
+      if (!o) return;
+      o.status = o.status === 'resolved' ? 'open' : 'resolved';
+      await persist();
+      renderAll();
+    }));
+
+    const tasks = farmTasks().filter((t) => {
+      if (f === 'open') return !t.done;
+      if (f === 'resolved') return t.done;
+      return true;
+    });
+    $('tasks-list').innerHTML = tasks.length ? tasks.map((t) => {
+      const fld = fields.find((x) => x.id === t.fieldId);
+      return `
+        <div class="record-item${t.done ? ' done' : ''}">
+          <button class="record-check${t.done ? ' checked' : ''}" data-tid="${escapeHTML(t.id)}" aria-label="Toggle task complete">
+            ${t.done ? '<svg class="ic"><use href="#ic-check"/></svg>' : ''}
+          </button>
+          <div class="record-content">
+            <div class="record-title">${escapeHTML(t.title)}</div>
+            ${t.notes ? `<p class="record-desc">${escapeHTML(t.notes)}</p>` : ''}
+            <div class="record-meta">
+              ${statusBadge(t.priority === 'high' ? 'urgent' : t.priority === 'medium' ? 'watch' : 'healthy', t.priority)}
+              <span>${escapeHTML(t.category || 'General')}</span>
+              ${fld ? `<span>· ${escapeHTML(fld.name)}</span>` : ''}
+              ${t.due ? `<span class="mono">· Due ${escapeHTML(fmtShort(t.due))}</span>` : ''}
+            </div>
+          </div>
+          <button class="btn btn-xs btn-ghost del-task-btn" data-id="${escapeHTML(t.id)}"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>
+        </div>
+      `;
+    }).join('') : '<div class="insp-card"><p class="insp-sub">No tasks in this filter.</p></div>';
+
+    $('tasks-list').querySelectorAll('.record-check').forEach((b) => b.addEventListener('click', async () => {
+      const t = state.data.tasks.find((x) => x.id === b.dataset.tid);
+      if (!t) return;
+      t.done = !t.done;
+      await persist();
+      renderAll();
+    }));
+    $('tasks-list').querySelectorAll('.del-task-btn').forEach((b) => b.addEventListener('click', async () => {
+      state.data.tasks = state.data.tasks.filter((x) => x.id !== b.dataset.id);
+      await persist();
+      renderAll();
+    }));
+  }
+
+  function renderAllMapUI() {
+    syncMap();
+    renderTimelineDock();
+    renderInspector();
+    renderTopbar();
+  }
+
+  function renderAll() {
+    renderTopbar();
+    renderAllMapUI();
+    renderTimelineView();
+    renderCropsView();
+    renderLivestockView();
+    renderNotesView();
+  }
+
+  /* ==================== NAVIGATION & MODES ==================== */
+  function setView(viewName) {
+    state.view = viewName;
+    document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${viewName}`));
+    document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === viewName));
+    if (viewName === 'map') {
+      requestAnimationFrame(() => map._sizeLayers());
+    } else if (viewName === 'timeline') renderTimelineView();
+    else if (viewName === 'crops') renderCropsView();
+    else if (viewName === 'livestock') renderLivestockView();
+    else if (viewName === 'notes') renderNotesView();
+  }
+
+  function setCompareMode(mode) {
+    document.querySelectorAll('[data-compare-mode]').forEach((b) => b.classList.toggle('active', b.dataset.compareMode === mode));
+    map.setCompareMode(mode);
+    const bar = $('dock-compare-bar');
+    bar.hidden = mode === 'single';
+    $('blend-slider-wrap').hidden = mode !== 'blend';
+    const hints = {
+      split: 'Drag the white vertical divider on the map to compare dates',
+      blend: 'Slide opacity to crossfade between aerial dates',
+      side: 'Pan or zoom either map — both views stay synchronized'
+    };
+    $('compare-hint').textContent = hints[mode] || '';
+    if (mode !== 'single' && state.compareCaptureId === state.primaryCaptureId) {
+      const other = farmCaptures().find((c) => c.id !== state.primaryCaptureId);
+      if (other) state.compareCaptureId = other.id;
+    }
+    renderAllMapUI();
+  }
+
+  function startTimelapse() {
+    const caps = farmCaptures();
+    if (caps.length < 2) return;
+    state.playing = true;
+    $('play-icon').innerHTML = '<use href="#ic-pause"/>';
+    $('btn-play').setAttribute('aria-label', 'Pause timelapse');
+    if (map.compareMode !== 'single') setCompareMode('single');
+    state.playTimer = setInterval(() => {
+      const list = farmCaptures();
+      const idx = list.findIndex((c) => c.id === state.primaryCaptureId);
+      const next = list[(idx + 1) % list.length];
+      state.primaryCaptureId = next.id;
+      renderAllMapUI();
+    }, 1500);
+  }
+
+  function stopTimelapse() {
+    state.playing = false;
+    clearInterval(state.playTimer);
+    state.playTimer = null;
+    $('play-icon').innerHTML = '<use href="#ic-play"/>';
+    $('btn-play').setAttribute('aria-label', 'Play timelapse');
+  }
+
+  function activateTool(tool) {
+    setView('map');
+    map.setTool(tool);
+    ['btn-tool-pin', 'btn-tool-draw', 'btn-tool-measure'].forEach((id) => $(id).classList.remove('active'));
+    const banner = $('tool-banner');
+    const undo = $('tool-undo-btn');
+    const done = $('tool-done-btn');
+    undo.hidden = true;
+    done.hidden = true;
+
+    if (tool === 'pan') {
+      banner.hidden = true;
+      return;
+    }
+    banner.hidden = false;
+    if (tool === 'pin') {
+      $('btn-tool-pin').classList.add('active');
+      $('tool-banner-text').textContent = 'Tap anywhere on the aerial map to drop an observation pin';
+    } else if (tool === 'draw') {
+      $('btn-tool-draw').classList.add('active');
+      $('tool-banner-text').textContent = 'Tap boundary corners around the field (min 3 points)';
+      undo.hidden = false;
+      done.hidden = false;
+    } else if (tool === 'measure') {
+      $('btn-tool-measure').classList.add('active');
+      $('tool-banner-text').textContent = 'Tap two points to measure ground distance';
+      undo.hidden = false;
+    }
+  }
+
+  /* ==================== MODALS ==================== */
+  function openModal(title, html, onReady) {
+    $('modal-title').textContent = title;
+    $('modal-body').innerHTML = html;
+    $('modal-backdrop').hidden = false;
+    onReady?.($('modal-body'));
+  }
+
+  function closeModal() {
+    $('modal-backdrop').hidden = true;
+    $('modal-body').innerHTML = '';
+  }
+
+  function processDroneFile(file, optimize) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = async () => {
+        const rawUrl = reader.result;
+        const exif = window.AcrelineExif ? await window.AcrelineExif.readExif(file) : {};
+        const img = new Image();
+        img.onerror = () => resolve({ file, exif, src: rawUrl, thumb: rawUrl, w: 0, h: 0 });
+        img.onload = () => {
+          let src = rawUrl;
+          const maxDim = 2200;
+          if (optimize && Math.max(img.width, img.height) > maxDim) {
+            const scale = maxDim / Math.max(img.width, img.height);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            src = canvas.toDataURL('image/jpeg', 0.86);
+          }
+          const tCanvas = document.createElement('canvas');
+          tCanvas.width = 320;
+          tCanvas.height = Math.round((img.height / img.width) * 320) || 180;
+          tCanvas.getContext('2d').drawImage(img, 0, 0, tCanvas.width, tCanvas.height);
+          const thumb = tCanvas.toDataURL('image/jpeg', 0.78);
+          resolve({ file, exif, src, thumb, w: img.width, h: img.height });
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function openUploadModal(preloadedFiles) {
+    let items = [];
+    const today = new Date().toISOString().slice(0, 10);
+
+    openModal('Add Your Drone / Aerial Photography', `
+      <div class="dropzone" id="cap-dropzone">
+        <svg class="ic" style="width:28px;height:28px;color:var(--brand);margin-bottom:4px;"><use href="#ic-drone"/></svg>
+        <div style="font-weight:700;">Drop drone photos here, browse SD card, or take a photo</div>
+        <div style="font-size:12px;color:var(--ink-2);margin-top:2px;">Supports JPG, PNG, WebP · Auto-reads EXIF date, drone model &amp; GPS · Batch upload supported</div>
+        <input type="file" id="cap-file-input" accept="image/*" multiple hidden />
+        <img id="cap-preview" class="dropzone-preview" hidden alt="Drone photo preview" />
+        <div id="cap-exif-badge" class="badge badge-brand" hidden style="margin-top:8px;"></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);cursor:pointer;">
+        <input type="checkbox" id="cap-optimize" checked style="accent-color:var(--brand);" />
+        <span>Optimize very large photos (max 2200px) so they save fast &amp; work offline on iPhone/Android</span>
+      </label>
+      <div class="form-grid">
+        <div class="field-group"><label for="cap-date">Capture Date</label><input id="cap-date" type="date" class="input" value="${today}" /></div>
+        <div class="field-group"><label for="cap-label">Label / Stage</label><input id="cap-label" class="input" placeholder="e.g. Post-Storm Check" value="Drone Survey" /></div>
+        <div class="field-group"><label for="cap-source">Drone / Source</label><input id="cap-source" class="input" list="drone-sources" value="Drone Orthomosaic" placeholder="e.g. DJI Mavic 3E" />
+          <datalist id="drone-sources">
+            <option value="DJI Mavic 3E Orthomosaic"></option>
+            <option value="DJI Mini 4 Pro"></option>
+            <option value="DJI Air 3"></option>
+            <option value="Drone Orthomosaic"></option>
+            <option value="Satellite Export"></option>
+            <option value="Fixed-Wing Survey"></option>
+          </datalist>
+        </div>
+        <div class="field-group"><label for="cap-alt">Altitude (ft)</label><input id="cap-alt" type="number" class="input" value="350" /></div>
+        <div class="field-group"><label for="cap-rain">30-Day Rain (in)</label><input id="cap-rain" type="number" step="0.1" class="input" placeholder="Optional" /></div>
+        <div class="field-group"><label for="cap-temp">Temp (°F)</label><input id="cap-temp" type="number" class="input" placeholder="Optional" /></div>
+        <div class="field-group full"><label for="cap-notes">Flight Notes</label><textarea id="cap-notes" class="input" placeholder="Observations, cloud cover, irrigation status, GPS notes…"></textarea></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-ghost" id="m-save-align" title="Open in transparent Blend mode with alignment sliders">Save &amp; Align on Map</button>
+        <button class="btn btn-primary" id="m-save">Add to Timeline</button>
+      </div>
+    `, (root) => {
+      const dz = root.querySelector('#cap-dropzone');
+      const fi = root.querySelector('#cap-file-input');
+      const prev = root.querySelector('#cap-preview');
+      const badge = root.querySelector('#cap-exif-badge');
+      const optBox = root.querySelector('#cap-optimize');
+
+      const handleFiles = async (fileList) => {
+        const valid = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+        if (!valid.length) return;
+        badge.hidden = false;
+        badge.textContent = valid.length === 1 ? 'Reading image & EXIF metadata…' : `Processing ${valid.length} drone photos…`;
+        items = [];
+        for (const f of valid) {
+          items.push(await processDroneFile(f, optBox.checked));
+        }
+        const first = items[0];
+        prev.src = first.thumb || first.src;
+        prev.hidden = false;
+
+        const ex = first.exif || {};
+        if (ex.date) root.querySelector('#cap-date').value = ex.date;
+        if (ex.camera) root.querySelector('#cap-source').value = ex.camera;
+        if (ex.altitudeFt) root.querySelector('#cap-alt').value = String(ex.altitudeFt);
+        if (items.length === 1 && first.file?.name) {
+          const clean = first.file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+          if (clean && clean.length <= 36) root.querySelector('#cap-label').value = clean;
+        }
+
+        const bits = [];
+        if (items.length > 1) bits.push(`${items.length} photos ready`);
+        if (first.w && first.h) bits.push(`${first.w}×${first.h}px`);
+        if (ex.camera) bits.push(ex.camera);
+        if (ex.date) bits.push(ex.date);
+        if (ex.coords) bits.push(`GPS ${ex.coords}`);
+        badge.textContent = bits.length ? `Detected: ${bits.join(' · ')}` : 'Ready to import';
+      };
+
+      dz.addEventListener('click', () => fi.click());
+      fi.addEventListener('change', (e) => handleFiles(e.target.files));
+      dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+      dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+      dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('dragover'); handleFiles(e.dataTransfer.files); });
+
+      if (preloadedFiles && preloadedFiles.length) {
+        handleFiles(preloadedFiles);
+      }
+
+      const saveItems = async (alignAfter) => {
+        if (!items.length) {
+          toast('Please select one or more drone photos first');
+          return;
+        }
+        const prevCapId = state.primaryCaptureId;
+        const baseDate = root.querySelector('#cap-date').value || today;
+        const baseLabel = root.querySelector('#cap-label').value.trim() || 'Drone Survey';
+        const baseSource = root.querySelector('#cap-source').value.trim() || 'Drone Photo';
+        const baseAlt = Number(root.querySelector('#cap-alt').value) || 350;
+        const baseRain = root.querySelector('#cap-rain').value ? Number(root.querySelector('#cap-rain').value) : null;
+        const baseTemp = root.querySelector('#cap-temp').value ? Number(root.querySelector('#cap-temp').value) : null;
+        const baseNotes = root.querySelector('#cap-notes').value.trim();
+
+        let lastId = null;
+        items.forEach((it, idx) => {
+          const d = it.exif?.date || baseDate;
+          const gpsNote = it.exif?.coords ? `GPS: ${it.exif.coords}` : '';
+          const noteJoined = [baseNotes, gpsNote].filter(Boolean).join(' · ');
+          const cleanName = it.file?.name?.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+          const cap = {
+            id: uid('cap'),
+            farmId: activeFarm().id,
+            date: d,
+            shortDate: fmtShort(d),
+            label: items.length > 1 ? (cleanName || `${baseLabel} ${idx + 1}`) : baseLabel,
+            source: it.exif?.camera || baseSource,
+            altitudeFt: it.exif?.altitudeFt || baseAlt,
+            gsdCm: 2.6,
+            rainfallIn: baseRain,
+            tempF: baseTemp,
+            src: it.src,
+            thumb: it.thumb || it.src,
+            notes: noteJoined,
+            lat: it.exif?.lat ?? activeFarm().centerLat ?? null,
+            lon: it.exif?.lon ?? activeFarm().centerLon ?? null,
+            offsetX: 0, offsetY: 0, scale: 1, rotation: 0,
+            updatedAt: new Date().toISOString()
+          };
+          state.data.captures.push(cap);
+          lastId = cap.id;
+        });
+
+        state.primaryCaptureId = lastId;
+        state.fieldScoreCache.clear();
+        await persist();
+        closeModal();
+        setView('map');
+        if (alignAfter && prevCapId && prevCapId !== lastId) {
+          state.compareCaptureId = prevCapId;
+          state.itab = 'flight';
+          syncInspectorTabs();
+          setCompareMode('blend');
+          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          toast('Slide opacity, offset, scale & rotation to align your drone photo');
+        } else {
+          renderAll();
+          toast(items.length > 1 ? `Added ${items.length} drone photos to timeline` : 'Drone photo saved offline to timeline');
+        }
+      };
+
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-save').addEventListener('click', () => saveItems(false));
+      root.querySelector('#m-save-align').addEventListener('click', () => saveItems(true));
+    });
+  }
+
+  function openFieldModal(existing, newPoints, isGeo = false) {
+    const isEdit = Boolean(existing);
+    const farm = activeFarm();
+    const estAcres = newPoints
+      ? (isGeo ? window.AcrelineStorage.geoPolygonAcres(newPoints) : fieldAcres({ points: newPoints }, farm)).toFixed(1)
+      : (existing ? fieldAcres(existing, farm).toFixed(1) : '—');
+    openModal(isEdit ? 'Edit Field Boundary' : `Save New Field (${estAcres} ac)`, `
+      <div class="form-grid">
+        <div class="field-group full"><label for="f-name">Field / Paddock Name</label><input id="f-name" class="input" value="${escapeHTML(existing?.name || '')}" placeholder="e.g. West Hay Strip" /></div>
+        <div class="field-group"><label for="f-kind">Land Use</label>
+          <select id="f-kind" class="input">
+            <option value="crop" ${existing?.kind === 'crop' ? 'selected' : ''}>Crop Field</option>
+            <option value="pasture" ${existing?.kind === 'pasture' ? 'selected' : ''}>Livestock Pasture</option>
+            <option value="water" ${existing?.kind === 'water' ? 'selected' : ''}>Pond / Water</option>
+          </select>
+        </div>
+        <div class="field-group"><label for="f-status">Status</label>
+          <select id="f-status" class="input">
+            <option value="healthy" ${existing?.status === 'healthy' ? 'selected' : ''}>Healthy</option>
+            <option value="watch" ${existing?.status === 'watch' ? 'selected' : ''}>Watch</option>
+            <option value="urgent" ${existing?.status === 'urgent' ? 'selected' : ''}>Urgent</option>
+            <option value="water" ${existing?.status === 'water' ? 'selected' : ''}>Water</option>
+          </select>
+        </div>
+        <div class="field-group"><label for="f-crop">Crop / Forage</label><input id="f-crop" class="input" value="${escapeHTML(existing?.crop || '')}" placeholder="e.g. Winter Wheat" /></div>
+        <div class="field-group"><label for="f-variety">Variety</label><input id="f-variety" class="input" value="${escapeHTML(existing?.variety || '')}" placeholder="Optional" /></div>
+        <div class="field-group"><label for="f-irrig">Irrigation</label><input id="f-irrig" class="input" value="${escapeHTML(existing?.irrigation || 'Dryland')}" /></div>
+        <div class="field-group"><label for="f-color">Map Color</label><input id="f-color" type="color" class="input" style="height:36px;padding:3px;" value="${escapeHTML(existing?.color || '#4F9E65')}" /></div>
+        <div class="field-group full"><label for="f-notes">Notes</label><textarea id="f-notes" class="input">${escapeHTML(existing?.notes || '')}</textarea></div>
+      </div>
+      <div class="modal-actions">
+        ${isEdit ? `<button class="btn btn-danger" id="m-del" style="margin-right:auto;">Delete</button>` : ''}
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">${isEdit ? 'Save Changes' : 'Save Field'}</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-del')?.addEventListener('click', async () => {
+        state.data.fields = state.data.fields.filter((f) => f.id !== existing.id);
+        state.selectedFieldId = farmFields()[0]?.id || null;
+        await persist();
+        closeModal();
+        renderAll();
+        toast('Field deleted');
+      });
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        const name = root.querySelector('#f-name').value.trim() || 'Untitled Field';
+        if (isEdit) {
+          existing.name = name;
+          existing.kind = root.querySelector('#f-kind').value;
+          existing.status = root.querySelector('#f-status').value;
+          existing.crop = root.querySelector('#f-crop').value.trim();
+          existing.variety = root.querySelector('#f-variety').value.trim();
+          existing.irrigation = root.querySelector('#f-irrig').value.trim();
+          existing.color = root.querySelector('#f-color').value;
+          existing.notes = root.querySelector('#f-notes').value.trim();
+          existing.updatedAt = new Date().toISOString();
+        } else {
+          const nf = {
+            id: uid('fld'),
+            farmId: farm.id,
+            name,
+            kind: root.querySelector('#f-kind').value,
+            status: root.querySelector('#f-status').value,
+            crop: root.querySelector('#f-crop').value.trim() || 'Mixed',
+            variety: root.querySelector('#f-variety').value.trim(),
+            stage: 'Mapped',
+            irrigation: root.querySelector('#f-irrig').value.trim(),
+            soil: 'Unclassified',
+            expectedYield: '—',
+            color: root.querySelector('#f-color').value,
+            notes: root.querySelector('#f-notes').value.trim(),
+            points: isGeo ? [] : newPoints,
+            geoPoints: isGeo ? newPoints : [],
+            updatedAt: new Date().toISOString()
+          };
+          state.data.fields.push(nf);
+          state.selectedFieldId = nf.id;
+        }
+        await persist();
+        closeModal();
+        renderAll();
+        toast(isEdit ? 'Field updated' : 'New field mapped');
+      });
+    });
+  }
+
+  function openNewObsModal(pt, isGeo = false) {
+    const fields = farmFields();
+    const matched = !isGeo ? fields.find((f) => f.points?.length >= 3 && window.AcrelineStorage.pointInPolygon(pt, f.points)) : null;
+    const cap = currentCapture();
+    openModal(isGeo ? 'Drop GPS Observation Pin' : 'Drop Aerial Observation Pin', `
+      <div class="form-grid">
+        <div class="field-group full"><label for="o-title">Observation Title</label><input id="o-title" class="input" placeholder="e.g. Dry spot near west valve" /></div>
+        <div class="field-group"><label for="o-cat">Category</label>
+          <select id="o-cat" class="input"><option>Irrigation</option><option>Drainage</option><option>Pest / Disease</option><option>Livestock</option><option>Fence / Gate</option><option>Harvest</option><option>Water</option></select>
+        </div>
+        <div class="field-group"><label for="o-sev">Severity</label>
+          <select id="o-sev" class="input"><option value="watch">Watch</option><option value="urgent">Urgent</option><option value="healthy">Info / OK</option></select>
+        </div>
+        <div class="field-group full"><label for="o-field">Linked Field</label>
+          <select id="o-field" class="input"><option value="">General Farm</option>${fields.map((f) => `<option value="${escapeHTML(f.id)}" ${f.id === matched?.id ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('')}</select>
+        </div>
+        <div class="field-group full"><label for="o-notes">Field Notes</label><textarea id="o-notes" class="input" placeholder="What did you spot on the aerial capture?"></textarea></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">Save Pin</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        const obs = {
+          id: uid('obs'),
+          farmId: activeFarm().id,
+          captureId: cap?.id || null,
+          fieldId: root.querySelector('#o-field').value || null,
+          title: root.querySelector('#o-title').value.trim() || 'Field Observation',
+          category: root.querySelector('#o-cat').value,
+          severity: root.querySelector('#o-sev').value,
+          status: 'open',
+          date: cap?.date || new Date().toISOString().slice(0, 10),
+          x: isGeo ? null : pt[0],
+          y: isGeo ? null : pt[1],
+          lat: isGeo ? pt[0] : null,
+          lon: isGeo ? pt[1] : null,
+          notes: root.querySelector('#o-notes').value.trim(),
+          updatedAt: new Date().toISOString()
+        };
+        state.data.observations.push(obs);
+        state.selectedObsId = obs.id;
+        await persist();
+        closeModal();
+        activateTool('pan');
+        renderAll();
+        toast('Observation pin added to map');
+      });
+    });
+  }
+
+  function openCropLogModal(defaultFieldId) {
+    const fields = farmFields();
+    openModal('Log Crop Activity', `
+      <div class="form-grid">
+        <div class="field-group full"><label for="cl-field">Field</label>
+          <select id="cl-field" class="input">${fields.map((f) => `<option value="${escapeHTML(f.id)}" ${f.id === defaultFieldId ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('')}</select>
+        </div>
+        <div class="field-group"><label for="cl-date">Date</label><input id="cl-date" type="date" class="input" value="${new Date().toISOString().slice(0, 10)}" /></div>
+        <div class="field-group"><label for="cl-act">Activity</label>
+          <select id="cl-act" class="input"><option>Seeding</option><option>Irrigation</option><option>Fertilizing</option><option>Spraying</option><option>Scouting</option><option>Tillage</option><option>Baling</option><option>Harvest</option></select>
+        </div>
+        <div class="field-group"><label for="cl-input">Input / Equipment</label><input id="cl-input" class="input" placeholder="e.g. Urea 46-0-0" /></div>
+        <div class="field-group"><label for="cl-qty">Quantity / Yield</label><input id="cl-qty" class="input" placeholder="e.g. 120 lb/ac" /></div>
+        <div class="field-group full"><label for="cl-notes">Notes</label><textarea id="cl-notes" class="input"></textarea></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">Save Record</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        state.data.cropLogs.push({
+          id: uid('clog'),
+          farmId: activeFarm().id,
+          fieldId: root.querySelector('#cl-field').value,
+          date: root.querySelector('#cl-date').value,
+          activity: root.querySelector('#cl-act').value,
+          input: root.querySelector('#cl-input').value.trim(),
+          qty: root.querySelector('#cl-qty').value.trim(),
+          notes: root.querySelector('#cl-notes').value.trim()
+        });
+        await persist();
+        closeModal();
+        renderAll();
+        toast('Crop record saved');
+      });
+    });
+  }
+
+  function openAddHerdModal() {
+    const fields = farmFields();
+    openModal('Add Livestock Herd / Group', `
+      <div class="form-grid">
+        <div class="field-group full"><label for="h-name">Herd / Flock Name</label><input id="h-name" class="input" placeholder="e.g. Spring Lambs" /></div>
+        <div class="field-group"><label for="h-species">Species</label>
+          <select id="h-species" class="input"><option>Beef Cattle</option><option>Dairy Cattle</option><option>Sheep</option><option>Goats</option><option>Poultry</option><option>Horses</option><option>Hogs</option></select>
+        </div>
+        <div class="field-group"><label for="h-count">Head Count</label><input id="h-count" type="number" class="input" value="25" min="1" /></div>
+        <div class="field-group"><label for="h-breed">Breed</label><input id="h-breed" class="input" placeholder="Optional" /></div>
+        <div class="field-group"><label for="h-pad">Paddock / Field</label>
+          <select id="h-pad" class="input">${fields.map((f) => `<option value="${escapeHTML(f.id)}">${escapeHTML(f.name)}</option>`).join('')}</select>
+        </div>
+        <div class="field-group full"><label for="h-notes">Notes</label><textarea id="h-notes" class="input" placeholder="Water setup, fencing, body condition…"></textarea></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">Add Herd</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        const pad = fields.find((f) => f.id === root.querySelector('#h-pad').value);
+        const [x, y] = pad ? window.AcrelineStorage.polygonCentroid(pad.points) : [0.5, 0.5];
+        state.data.livestock.push({
+          id: uid('herd'),
+          farmId: activeFarm().id,
+          name: root.querySelector('#h-name').value.trim() || 'Livestock Group',
+          species: root.querySelector('#h-species').value,
+          breed: root.querySelector('#h-breed').value.trim(),
+          headCount: Number(root.querySelector('#h-count').value) || 1,
+          paddockId: pad?.id || null,
+          status: 'healthy',
+          lastMoved: new Date().toISOString().slice(0, 10),
+          nextMove: '',
+          waterStatus: 'Checked OK',
+          x, y,
+          notes: root.querySelector('#h-notes').value.trim()
+        });
+        await persist();
+        closeModal();
+        renderAll();
+        toast('Livestock group added');
+      });
+    });
+  }
+
+  function openRotateHerdModal(herd) {
+    const fields = farmFields();
+    openModal(`Rotate ${herd.name}`, `
+      <div class="form-grid">
+        <div class="field-group full"><label for="r-pad">Move to Paddock</label>
+          <select id="r-pad" class="input">${fields.map((f) => `<option value="${escapeHTML(f.id)}" ${f.id === herd.paddockId ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('')}</select>
+        </div>
+        <div class="field-group"><label for="r-date">Move Date</label><input id="r-date" type="date" class="input" value="${new Date().toISOString().slice(0, 10)}" /></div>
+        <div class="field-group"><label for="r-next">Next Planned Move</label><input id="r-next" type="date" class="input" value="${escapeHTML(herd.nextMove || '')}" /></div>
+        <div class="field-group full"><label for="r-water">Water / Fence Check</label><input id="r-water" class="input" value="${escapeHTML(herd.waterStatus || 'OK')}" /></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">Record Move</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        const pad = fields.find((f) => f.id === root.querySelector('#r-pad').value);
+        herd.paddockId = pad?.id || null;
+        herd.lastMoved = root.querySelector('#r-date').value;
+        herd.nextMove = root.querySelector('#r-next').value;
+        herd.waterStatus = root.querySelector('#r-water').value.trim();
+        if (pad) {
+          const [cx, cy] = window.AcrelineStorage.polygonCentroid(pad.points);
+          herd.x = cx;
+          herd.y = cy;
+        }
+        state.data.livestockLogs.push({
+          id: uid('llog'),
+          farmId: activeFarm().id,
+          herdId: herd.id,
+          date: herd.lastMoved,
+          type: 'Rotation',
+          summary: `Rotated ${herd.name} to ${pad?.name || 'new paddock'}`,
+          detail: herd.waterStatus
+        });
+        await persist();
+        closeModal();
+        renderAll();
+        toast(`Moved ${herd.name}`);
+      });
+    });
+  }
+
+  function openLivestockLogModal(herd) {
+    openModal(`Log Entry — ${herd.name}`, `
+      <div class="form-grid">
+        <div class="field-group"><label for="ll-date">Date</label><input id="ll-date" type="date" class="input" value="${new Date().toISOString().slice(0, 10)}" /></div>
+        <div class="field-group"><label for="ll-type">Type</label>
+          <select id="ll-type" class="input"><option>Health Check</option><option>Vaccination</option><option>Weight / BCS</option><option>Feed / Mineral</option><option>Calving / Birth</option><option>Fence Check</option></select>
+        </div>
+        <div class="field-group full"><label for="ll-sum">Summary</label><input id="ll-sum" class="input" placeholder="e.g. Spring booster vaccines" /></div>
+        <div class="field-group full"><label for="ll-det">Details</label><textarea id="ll-det" class="input"></textarea></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">Save Log</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        state.data.livestockLogs.push({
+          id: uid('llog'),
+          farmId: activeFarm().id,
+          herdId: herd.id,
+          date: root.querySelector('#ll-date').value,
+          type: root.querySelector('#ll-type').value,
+          summary: root.querySelector('#ll-sum').value.trim() || 'Herd entry',
+          detail: root.querySelector('#ll-det').value.trim()
+        });
+        await persist();
+        closeModal();
+        renderAll();
+        toast('Livestock log saved');
+      });
+    });
+  }
+
+  function openTaskModal() {
+    const fields = farmFields();
+    openModal('New Farm Task', `
+      <div class="form-grid">
+        <div class="field-group full"><label for="t-title">Task Title</label><input id="t-title" class="input" placeholder="e.g. Check north culvert after rain" /></div>
+        <div class="field-group"><label for="t-cat">Category</label>
+          <select id="t-cat" class="input"><option>Irrigation</option><option>Livestock</option><option>Harvest</option><option>Drainage</option><option>Water</option><option>Repair</option></select>
+        </div>
+        <div class="field-group"><label for="t-pri">Priority</label>
+          <select id="t-pri" class="input"><option value="medium">Medium</option><option value="high">High</option><option value="low">Low</option></select>
+        </div>
+        <div class="field-group"><label for="t-field">Field</label>
+          <select id="t-field" class="input"><option value="">General Farm</option>${fields.map((f) => `<option value="${escapeHTML(f.id)}">${escapeHTML(f.name)}</option>`).join('')}</select>
+        </div>
+        <div class="field-group"><label for="t-due">Due Date</label><input id="t-due" type="date" class="input" value="${new Date().toISOString().slice(0, 10)}" /></div>
+        <div class="field-group full"><label for="t-notes">Notes</label><textarea id="t-notes" class="input"></textarea></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">Add Task</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        state.data.tasks.push({
+          id: uid('tsk'),
+          farmId: activeFarm().id,
+          fieldId: root.querySelector('#t-field').value || null,
+          title: root.querySelector('#t-title').value.trim() || 'Farm Task',
+          category: root.querySelector('#t-cat').value,
+          priority: root.querySelector('#t-pri').value,
+          due: root.querySelector('#t-due').value,
+          done: false,
+          notes: root.querySelector('#t-notes').value.trim()
+        });
+        await persist();
+        closeModal();
+        renderAll();
+        toast('Task added');
+      });
+    });
+  }
+
+  function openNewFarmModal() {
+    let chosenLat = null;
+    let chosenLon = null;
+
+    openModal('Add Your Real Farm', `
+      <div class="form-grid">
+        <div class="field-group full"><label for="nf-name">Farm Name</label><input id="nf-name" class="input" placeholder="e.g. Ridgeview Acres" /></div>
+        <div class="field-group full">
+          <label for="nf-search">Find Your Farm on Satellite Map</label>
+          <div style="display:flex;gap:6px;">
+            <input id="nf-search" class="input" placeholder="Town, county, address, or zip code" />
+            <button type="button" class="btn btn-ghost btn-sm" id="nf-search-btn">Find</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="nf-gps-btn" title="Use my current GPS location"><svg class="ic"><use href="#ic-gps"/></svg></button>
+          </div>
+          <div id="nf-results" class="search-results" style="margin-top:6px;"></div>
+        </div>
+        <div class="field-group"><label for="nf-lat">Latitude</label><input id="nf-lat" type="number" step="0.0001" class="input mono" placeholder="e.g. 44.9182" /></div>
+        <div class="field-group"><label for="nf-lon">Longitude</label><input id="nf-lon" type="number" step="0.0001" class="input mono" placeholder="e.g. -123.0411" /></div>
+        <div class="field-group"><label for="nf-loc">Region / Notes</label><input id="nf-loc" class="input" placeholder="e.g. Polk County, OR" /></div>
+        <div class="field-group"><label for="nf-acres">Est. Acres</label><input id="nf-acres" type="number" class="input" value="160" /></div>
+      </div>
+      <p class="insp-sub" style="margin:0;">Opens directly on real Esri satellite imagery so you can draw GPS field boundaries, import KML/GeoJSON, track livestock, and overlay EXIF-tagged drone photos.</p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">Create Real Farm</button>
+      </div>
+    `, (root) => {
+      const resultsEl = root.querySelector('#nf-results');
+      const latEl = root.querySelector('#nf-lat');
+      const lonEl = root.querySelector('#nf-lon');
+      const locEl = root.querySelector('#nf-loc');
+
+      root.querySelector('#nf-search-btn').addEventListener('click', async () => {
+        const q = root.querySelector('#nf-search').value.trim();
+        if (!q) return;
+        resultsEl.innerHTML = '<div class="insp-sub">Searching map locations…</div>';
+        try {
+          const hits = await window.AcrelineGeo.searchLocation(q);
+          if (!hits.length) {
+            resultsEl.innerHTML = '<div class="insp-sub">No matches found — try a nearby town or enter latitude/longitude directly.</div>';
+            return;
+          }
+          resultsEl.innerHTML = hits.map((h, i) => `<button type="button" class="search-result-btn" data-hi="${i}">${escapeHTML(h.name)}</button>`).join('');
+          resultsEl.querySelectorAll('.search-result-btn').forEach((b) => b.addEventListener('click', () => {
+            const hit = hits[Number(b.dataset.hi)];
+            chosenLat = hit.lat;
+            chosenLon = hit.lon;
+            latEl.value = hit.lat.toFixed(5);
+            lonEl.value = hit.lon.toFixed(5);
+            locEl.value = hit.name.split(',').slice(0, 2).join(',').trim();
+            resultsEl.innerHTML = `<div class="badge badge-healthy">Selected: ${hit.lat.toFixed(4)}, ${hit.lon.toFixed(4)}</div>`;
+          }));
+        } catch {
+          resultsEl.innerHTML = '<div class="insp-sub">Location search unavailable offline — use GPS or enter coordinates.</div>';
+        }
+      });
+
+      root.querySelector('#nf-gps-btn').addEventListener('click', () => {
+        if (!('geolocation' in navigator)) { toast('GPS unavailable in this browser'); return; }
+        resultsEl.innerHTML = '<div class="insp-sub">Getting your GPS coordinates…</div>';
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            chosenLat = pos.coords.latitude;
+            chosenLon = pos.coords.longitude;
+            latEl.value = chosenLat.toFixed(5);
+            lonEl.value = chosenLon.toFixed(5);
+            resultsEl.innerHTML = `<div class="badge badge-healthy">GPS locked: ${chosenLat.toFixed(4)}, ${chosenLon.toFixed(4)}</div>`;
+          },
+          (err) => { resultsEl.innerHTML = `<div class="insp-sub">${escapeHTML(err.message)}</div>`; },
+          { enableHighAccuracy: true, timeout: 12000 }
+        );
+      });
+
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        const ac = Number(root.querySelector('#nf-acres').value) || 160;
+        const lat = latEl.value ? parseFloat(latEl.value) : (chosenLat ?? 44.9182);
+        const lon = lonEl.value ? parseFloat(lonEl.value) : (chosenLon ?? -123.0411);
+        const totalSqM = ac * 4046.856;
+        const wM = Math.round(Math.sqrt(totalSqM * (16 / 9)));
+        const hM = Math.round(wM * (9 / 16));
+        const farm = {
+          id: uid('farm'),
+          name: root.querySelector('#nf-name').value.trim() || 'My Farm',
+          location: locEl.value.trim(),
+          coords: `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}`,
+          centerLat: lat,
+          centerLon: lon,
+          zoom: 16,
+          mapType: 'satellite',
+          isDemo: false,
+          totalAcres: ac,
+          widthMeters: wM,
+          heightMeters: hM,
+          imageWidth: 1344,
+          imageHeight: 756,
+          notes: '',
+          updatedAt: new Date().toISOString()
+        };
+        state.data.farms.push(farm);
+        state.data.activeFarmId = farm.id;
+        state.selectedFieldId = null;
+        state.primaryCaptureId = '';
+        state.compareCaptureId = '';
+        localStorage.setItem('acreline_welcomed_v1', '1');
+        await persist();
+        closeModal();
+        setView('map');
+        renderAll();
+        if (geoMap) {
+          geoMap.focusLatLng(lat, lon, 16);
+          geoMap.invalidate();
+        }
+        toast(`Created ${farm.name} on live satellite map`);
+      });
+    });
+  }
+
+  function openCloudModal() {
+    const cloud = window.AcrelineCloud;
+    const cfg = cloud.getConfig();
+    const sess = cloud.getSession();
+
+    openModal('Cloud Sync & Account (Supabase)', `
+      <p class="insp-sub" style="margin:0;">Sync farms, field boundaries, crop &amp; livestock records, and private drone photography across iPhone, Android, and desktop using your own free Supabase project.</p>
+      <div class="insp-card">
+        <div class="section-label" style="margin-bottom:8px;">1. Supabase Project Connection</div>
+        <div class="form-grid">
+          <div class="field-group full"><label for="sb-url">Project URL</label><input id="sb-url" class="input mono" value="${escapeHTML(cfg.url)}" placeholder="https://xxxx.supabase.co" /></div>
+          <div class="field-group full"><label for="sb-key">Publishable / Anon Key</label><input id="sb-key" class="input mono" value="${escapeHTML(cfg.anonKey)}" placeholder="sb_publishable_... or eyJ..." /></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap;">
+          <span class="insp-sub" style="margin:0;font-size:11px;">Run <code>supabase/schema.sql</code> once in Supabase SQL Editor.</span>
+          <button class="btn btn-xs btn-primary" id="sb-save-cfg">Save Connection</button>
+        </div>
+      </div>
+
+      ${sess?.user ? `
+        <div class="insp-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
+              <div class="insp-sub">Changes save offline first, then sync across your devices.</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-primary btn-sm" id="sb-sync-now">Sync Now</button>
+              <button class="btn btn-ghost btn-sm" id="sb-signout">Sign Out</button>
+            </div>
+          </div>
+        </div>
+      ` : `
+        <div class="insp-card">
+          <div class="section-label" style="margin-bottom:8px;">2. Account Sign In / Create Account</div>
+          <div class="form-grid">
+            <div class="field-group"><label for="sb-email">Email</label><input id="sb-email" type="email" class="input" placeholder="you@farm.com" /></div>
+            <div class="field-group"><label for="sb-pass">Password</label><input id="sb-pass" type="password" class="input" placeholder="Min 6 characters" /></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+            <button class="btn btn-primary btn-sm" id="sb-signin">Sign In</button>
+            <button class="btn btn-ghost btn-sm" id="sb-signup">Create Account</button>
+          </div>
+          <p class="insp-sub" id="sb-auth-msg" style="margin-top:8px;"></p>
+        </div>
+      `}
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Close</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#sb-save-cfg').addEventListener('click', () => {
+        const u = root.querySelector('#sb-url').value;
+        const k = root.querySelector('#sb-key').value;
+        cloud.saveConfig(u, k);
+        toast(cloud.isConfigured() ? 'Supabase connection saved' : 'Cleared cloud settings');
+        openCloudModal();
+      });
+
+      root.querySelector('#sb-sync-now')?.addEventListener('click', async () => {
+        await runCloudSync(true);
+        openCloudModal();
+      });
+      root.querySelector('#sb-signout')?.addEventListener('click', async () => {
+        await cloud.signOut();
+        updateSyncBadge('local', 'Local');
+        toast('Signed out — local offline data kept safely');
+        openCloudModal();
+      });
+
+      const doAuth = async (mode) => {
+        const msg = root.querySelector('#sb-auth-msg');
+        if (!cloud.isConfigured()) {
+          msg.textContent = 'Save your Supabase Project URL and Anon Key first.';
+          return;
+        }
+        const email = root.querySelector('#sb-email').value.trim();
+        const pass = root.querySelector('#sb-pass').value;
+        if (!email || !pass) { msg.textContent = 'Enter email and password.'; return; }
+        msg.textContent = mode === 'up' ? 'Creating account…' : 'Signing in…';
+        try {
+          const data = mode === 'up' ? await cloud.signUp(email, pass) : await cloud.signIn(email, pass);
+          if (mode === 'up' && !data.access_token) {
+            msg.textContent = 'Check your email to confirm your account, then sign in.';
+            return;
+          }
+          await runCloudSync(true);
+          openCloudModal();
+        } catch (err) {
+          msg.textContent = err.message || 'Authentication failed.';
+        }
+      };
+
+      root.querySelector('#sb-signin')?.addEventListener('click', () => doAuth('in'));
+      root.querySelector('#sb-signup')?.addEventListener('click', () => doAuth('up'));
+    });
+  }
+
+  function openWelcomeModal() {
+    openModal('Welcome to Acreline', `
+      <p class="insp-sub" style="margin:0;">Track real fields on satellite imagery, align your own drone flights over time, and keep crop &amp; livestock records synced offline on iPhone, Android, and desktop.</p>
+      <div class="welcome-hero">
+        <button class="welcome-choice" id="w-real">
+          <svg class="ic" style="color:var(--brand);width:24px;height:24px;"><use href="#ic-globe"/></svg>
+          <strong>Set Up My Real Farm</strong>
+          <span>Find your land on live satellite imagery, draw GPS fields, import KML/GeoJSON, and upload drone photos.</span>
+        </button>
+        <button class="welcome-choice" id="w-demo">
+          <svg class="ic" style="color:var(--ochre);width:24px;height:24px;"><use href="#ic-drone"/></svg>
+          <strong>Explore Demo Farm</strong>
+          <span>Tour Alder Creek Farm with 5 aligned seasonal aerial flights, split compare, and live canopy trends.</span>
+        </button>
+      </div>
+    `, (root) => {
+      root.querySelector('#w-real').addEventListener('click', () => {
+        localStorage.setItem('acreline_welcomed_v1', '1');
+        closeModal();
+        openNewFarmModal();
+      });
+      root.querySelector('#w-demo').addEventListener('click', () => {
+        localStorage.setItem('acreline_welcomed_v1', '1');
+        closeModal();
+      });
+    });
+  }
+
+  function openInstallOptionsModal() {
+    openModal('Install & App Options', `
+      <p class="insp-sub" style="margin:0;">Acreline is a cross-platform Progressive Web App — install it once to your home screen or desktop for full-screen offline use in the field.</p>
+      ${state.deferredInstallPrompt ? `<button class="btn btn-primary" id="pwa-install-now">Install Acreline App Now</button>` : ''}
+      <div class="install-step">
+        <div class="install-icon-box"><svg class="ic"><use href="#ic-phone"/></svg></div>
+        <div><strong>iPhone / iPad (Safari)</strong><span>Tap Share (square with arrow) → <b>Add to Home Screen</b>. Launches full-screen with offline aerial maps.</span></div>
+      </div>
+      <div class="install-step">
+        <div class="install-icon-box"><svg class="ic"><use href="#ic-phone"/></svg></div>
+        <div><strong>Android (Chrome / Edge)</strong><span>Tap the menu (⋮) → <b>Install app</b> or <b>Add to Home screen</b>.</span></div>
+      </div>
+      <div class="install-step">
+        <div class="install-icon-box"><svg class="ic"><use href="#ic-fit"/></svg></div>
+        <div><strong>Mac / Windows / Chromebook</strong><span>Click the install icon in the browser address bar to run Acreline in its own desktop window.</span></div>
+      </div>
+      <div class="field-group" style="padding-top:8px;border-top:1px solid var(--border);">
+        <label>Data Backup &amp; Storage (Saved Offline in IndexedDB)</label>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <button class="btn btn-ghost btn-sm" id="opt-export"><svg class="ic"><use href="#ic-download"/></svg>Export JSON Backup</button>
+          <button class="btn btn-ghost btn-sm" id="opt-import">Restore Backup</button>
+          <button class="btn btn-danger btn-sm" id="opt-reset">Reset Demo Data</button>
+          <input type="file" id="opt-import-file" accept=".json,application/json" hidden />
+        </div>
+      </div>
+    `, (root) => {
+      root.querySelector('#pwa-install-now')?.addEventListener('click', async () => {
+        if (!state.deferredInstallPrompt) return;
+        state.deferredInstallPrompt.prompt();
+        await state.deferredInstallPrompt.userChoice;
+        state.deferredInstallPrompt = null;
+        closeModal();
+      });
+      root.querySelector('#opt-export').addEventListener('click', () => {
+        exportJSON(state.data);
+        toast('Downloaded JSON backup');
+      });
+      root.querySelector('#opt-import').addEventListener('click', () => root.querySelector('#opt-import-file').click());
+      root.querySelector('#opt-import-file').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const r = new FileReader();
+        r.onload = async () => {
+          try {
+            const parsed = JSON.parse(r.result);
+            if (!parsed.farms) throw new Error('Invalid');
+            state.data = parsed;
+            state.fieldScoreCache.clear();
+            await persist();
+            closeModal();
+            renderAll();
+            toast('Backup restored successfully');
+          } catch {
+            toast('Could not read backup JSON');
+          }
+        };
+        r.readAsText(file);
+      });
+      root.querySelector('#opt-reset').addEventListener('click', async () => {
+        state.data = await resetState();
+        state.primaryCaptureId = 'cap-2026-04';
+        state.compareCaptureId = 'cap-2026-08';
+        state.selectedFieldId = 'fld-pivot';
+        state.fieldScoreCache.clear();
+        closeModal();
+        renderAll();
+        toast('Reset to Alder Creek demo farm');
+      });
+    });
+  }
+
+  /* ==================== BOOT ==================== */
+  async function init() {
+    state.data = await loadState();
+
+    // Ensure valid initial IDs
+    const caps = farmCaptures();
+    if (!caps.find((c) => c.id === state.primaryCaptureId)) state.primaryCaptureId = caps[1]?.id || caps[0]?.id;
+    if (!caps.find((c) => c.id === state.compareCaptureId)) state.compareCaptureId = caps[caps.length - 1]?.id || caps[0]?.id;
+    if (!farmFields().find((f) => f.id === state.selectedFieldId)) state.selectedFieldId = farmFields()[0]?.id || null;
+
+    map = new window.AerialMap({
+      onSelectField: (fid) => {
+        state.selectedFieldId = fid;
+        state.selectedObsId = null;
+        state.itab = 'field';
+        syncInspectorTabs();
+        if (window.innerWidth <= 860) $('inspector').classList.add('open');
+        renderAllMapUI();
+      },
+      onSelectObs: (oid) => {
+        state.selectedObsId = oid;
+        state.itab = 'notes';
+        syncInspectorTabs();
+        if (window.innerWidth <= 860) $('inspector').classList.add('open');
+        renderAllMapUI();
+      },
+      onSelectHerd: (hid) => {
+        const herd = farmHerds().find((h) => h.id === hid);
+        if (herd && herd.paddockId) {
+          state.selectedFieldId = herd.paddockId;
+          state.itab = 'field';
+          syncInspectorTabs();
+          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          renderAllMapUI();
+          toast(`${herd.name} · ${herd.headCount} head`);
+        }
+      },
+      onPinTap: (pt) => openNewObsModal(pt),
+      onDrawChange: (pts) => {
+        if (pts.length >= 3) {
+          const ac = fieldAcres({ points: pts }, activeFarm());
+          $('tool-banner-text').textContent = `${pts.length} points · ~${ac.toFixed(1)} ac — tap Finish when done`;
+        } else {
+          $('tool-banner-text').textContent = `Tap boundary corners (${pts.length}/3 minimum)`;
+        }
+      },
+      onMeasureChange: (pts) => {
+        if (pts.length === 2) {
+          const d = distanceMeters(pts[0], pts[1], activeFarm());
+          $('tool-banner-text').textContent = `Measured ${Math.round(d * 3.28084).toLocaleString()} ft (${Math.round(d)} m) — tap to re-measure`;
+        }
+      }
+    });
+
+    if (window.GeoFarmMap) {
+      geoMap = new window.GeoFarmMap('geo-map', {
+        onSelectField: (fid) => {
+          state.selectedFieldId = fid;
+          state.selectedObsId = null;
+          state.itab = 'field';
+          syncInspectorTabs();
+          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          renderAllMapUI();
+        },
+        onSelectObs: (oid) => {
+          state.selectedObsId = oid;
+          state.itab = 'notes';
+          syncInspectorTabs();
+          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          renderAllMapUI();
+        },
+        onSelectHerd: (hid) => {
+          const herd = farmHerds().find((h) => h.id === hid);
+          if (herd && herd.paddockId) {
+            state.selectedFieldId = herd.paddockId;
+            state.itab = 'field';
+            syncInspectorTabs();
+            if (window.innerWidth <= 860) $('inspector').classList.add('open');
+            renderAllMapUI();
+            toast(`${herd.name} · ${herd.headCount} head`);
+          }
+        },
+        onPinTap: (ll) => openNewObsModal(ll, true),
+        onDrawChange: (pts) => {
+          if (pts.length >= 3) {
+            const ac = window.AcrelineStorage.geoPolygonAcres(pts);
+            $('geo-tool-banner-text').textContent = `${pts.length} GPS points · ${ac.toFixed(2)} ac — tap Finish when done`;
+          } else {
+            $('geo-tool-banner-text').textContent = `Tap boundary corners on satellite map (${pts.length}/3 minimum)`;
+          }
+        },
+        onMeasureChange: (pts) => {
+          if (pts.length === 2) {
+            const d = window.AcrelineStorage.geoDistanceMeters(pts[0], pts[1]);
+            $('geo-tool-banner-text').textContent = `Measured ${Math.round(d * 3.28084).toLocaleString()} ft (${Math.round(d)} m) — tap to re-measure`;
+          }
+        }
+      });
+    }
+
+    bindUI();
+    renderAll();
+    requestAnimationFrame(() => {
+      if (isGeoMode() && geoMap) geoMap.fit();
+      else map.fit(true);
+    });
+
+    // Offline & cloud sync status
+    const syncOnline = () => {
+      $('offline-indicator').hidden = navigator.onLine;
+      if (window.AcrelineCloud?.isConfigured() && window.AcrelineCloud?.getSession()) {
+        if (navigator.onLine) runCloudSync(false);
+        else updateSyncBadge('local', 'Offline');
+      } else {
+        updateSyncBadge('local', 'Local');
+      }
+    };
+    window.addEventListener('online', syncOnline);
+    window.addEventListener('offline', syncOnline);
+    syncOnline();
+
+    // First-visit choice between real farm setup vs Alder Creek demo
+    const hasRealFarm = state.data.farms.some((f) => !f.isDemo);
+    if (!hasRealFarm && !localStorage.getItem('acreline_welcomed_v1')) {
+      setTimeout(openWelcomeModal, 220);
+    }
+
+    // PWA install prompt
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.deferredInstallPrompt = e;
+    });
+
+    // Register service worker
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  }
+
+  function syncInspectorTabs() {
+    document.querySelectorAll('.itab').forEach((t) => t.classList.toggle('active', t.dataset.itab === state.itab));
+  }
+
+  function bindUI() {
+    // View navigation
+    document.querySelectorAll('[data-view]').forEach((b) => {
+      b.addEventListener('click', () => setView(b.dataset.view));
+    });
+    $('brand-home-btn').addEventListener('click', () => setView('map'));
+    $('mobile-brand-btn').addEventListener('click', openInstallOptionsModal);
+
+    // Farm selector
+    $('farm-select').addEventListener('change', async (e) => {
+      if (e.target.value === '__new__') {
+        e.target.value = state.data.activeFarmId;
+        openNewFarmModal();
+        return;
+      }
+      state.data.activeFarmId = e.target.value;
+      const caps = farmCaptures();
+      state.primaryCaptureId = caps[0]?.id || '';
+      state.compareCaptureId = caps[caps.length - 1]?.id || '';
+      state.selectedFieldId = farmFields()[0]?.id || null;
+      await persist();
+      renderAll();
+      map.fit(true);
+    });
+
+    // Compare modes
+    document.querySelectorAll('[data-compare-mode]').forEach((b) => {
+      b.addEventListener('click', () => setCompareMode(b.dataset.compareMode));
+    });
+    $('btn-toggle-compare-bar').addEventListener('click', () => {
+      const bar = $('dock-compare-bar');
+      if (map.compareMode === 'single') {
+        setCompareMode('split');
+      } else {
+        bar.hidden = !bar.hidden;
+      }
+    });
+    $('select-compare-capture').addEventListener('change', (e) => {
+      state.compareCaptureId = e.target.value;
+      renderAllMapUI();
+    });
+    $('blend-opacity').addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      $('blend-opacity-val').textContent = `${v}%`;
+      map.setBlendOpacity(v / 100);
+    });
+
+    // Overlay toggles
+    $('btn-toggle-veg').addEventListener('click', async (e) => {
+      const next = !map.showVeg;
+      e.currentTarget.classList.toggle('active', next);
+      e.currentTarget.setAttribute('aria-pressed', String(next));
+      $('veg-legend').hidden = !next;
+      await map.setVegOverlay(next);
+      if (next) toast('Computed canopy contrast (VARI) from aerial RGB pixels');
+    });
+    $('veg-opacity').addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      $('veg-opacity-val').textContent = `${v}%`;
+      map.setVegOverlay(true, v / 100);
+    });
+    $('btn-toggle-fields').addEventListener('click', (e) => {
+      map.showFields = !map.showFields;
+      e.currentTarget.classList.toggle('active', map.showFields);
+      e.currentTarget.setAttribute('aria-pressed', String(map.showFields));
+      map.renderOverlay();
+    });
+    $('btn-toggle-pins').addEventListener('click', (e) => {
+      map.showPins = !map.showPins;
+      e.currentTarget.classList.toggle('active', map.showPins);
+      e.currentTarget.setAttribute('aria-pressed', String(map.showPins));
+      map.renderOverlay();
+    });
+
+    // Map zoom & tools
+    $('btn-zoom-in').addEventListener('click', () => map.zoomAt(1.3));
+    $('btn-zoom-out').addEventListener('click', () => map.zoomAt(0.77));
+    $('btn-zoom-fit').addEventListener('click', () => map.fit(true));
+    $('btn-tool-pin').addEventListener('click', () => activateTool(map.tool === 'pin' ? 'pan' : 'pin'));
+    $('btn-tool-draw').addEventListener('click', () => activateTool(map.tool === 'draw' ? 'pan' : 'draw'));
+    $('btn-tool-measure').addEventListener('click', () => activateTool(map.tool === 'measure' ? 'pan' : 'measure'));
+    $('tool-undo-btn').addEventListener('click', () => map.undoToolPoint());
+    $('tool-cancel-btn').addEventListener('click', () => activateTool('pan'));
+    $('tool-done-btn').addEventListener('click', () => {
+      if (map.tool === 'draw' && map.drawPoints.length >= 3) {
+        const pts = map.drawPoints.slice();
+        activateTool('pan');
+        openFieldModal(null, pts);
+      } else {
+        toast('Add at least 3 points to finish a field boundary');
+      }
+    });
+
+    // Mobile sheet open/close
+    $('btn-open-sheet').addEventListener('click', () => $('inspector').classList.toggle('open'));
+    $('btn-close-inspector').addEventListener('click', () => {
+      if (window.innerWidth <= 860) $('inspector').classList.remove('open');
+      else {
+        const el = $('inspector');
+        el.style.display = el.style.display === 'none' ? 'flex' : 'none';
+        requestAnimationFrame(() => map._sizeLayers());
+      }
+    });
+
+    // Inspector tabs
+    document.querySelectorAll('.itab').forEach((t) => {
+      t.addEventListener('click', () => {
+        state.itab = t.dataset.itab;
+        syncInspectorTabs();
+        renderInspector();
+      });
+    });
+
+    // Timelapse play
+    $('btn-play').addEventListener('click', () => state.playing ? stopTimelapse() : startTimelapse());
+
+    // Header & view buttons
+    $('btn-cloud-sync').addEventListener('click', openCloudModal);
+    $('btn-import-capture').addEventListener('click', () => openUploadModal());
+    $('open-upload-rail').addEventListener('click', () => openUploadModal());
+    $('timeline-add-photo').addEventListener('click', () => openUploadModal());
+    $('open-install-rail').addEventListener('click', openInstallOptionsModal);
+    $('btn-more-menu').addEventListener('click', openInstallOptionsModal);
+    $('btn-export-data').addEventListener('click', () => { exportJSON(state.data); toast('Downloaded farm backup JSON'); });
+    $('crops-draw-field').addEventListener('click', () => activateTool('draw'));
+    $('crops-add-log').addEventListener('click', () => openCropLogModal(state.selectedFieldId));
+
+    // GeoJSON / KML boundary import & export
+    $('crops-import-geo').addEventListener('click', () => $('crops-geo-file').click());
+    $('crops-geo-file').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const parsed = window.AcrelineStorage.parseBoundariesFile(reader.result, file.name);
+          if (!parsed.length) { toast('No polygon boundaries found in file'); return; }
+          const farm = activeFarm();
+          const colors = ['#4F9E65', '#C7923E', '#5B9A7D', '#6BA35A', '#88A65E', '#3D88AA'];
+          parsed.forEach((p, idx) => {
+            state.data.fields.push({
+              id: uid('fld'),
+              farmId: farm.id,
+              name: p.name,
+              kind: 'crop',
+              status: 'healthy',
+              crop: p.crop || 'Imported',
+              variety: '',
+              stage: 'Imported Boundary',
+              irrigation: 'Unclassified',
+              soil: 'Unclassified',
+              expectedYield: '—',
+              color: colors[idx % colors.length],
+              notes: p.notes || `Imported from ${file.name}`,
+              points: [],
+              geoPoints: p.geoPoints,
+              updatedAt: new Date().toISOString()
+            });
+          });
+          // Switch farm to real satellite GPS mode so imported WGS84 parcels display accurately
+          if (farm.mapType !== 'satellite') {
+            farm.mapType = 'satellite';
+            const firstPt = parsed[0].geoPoints[0];
+            farm.centerLat = firstPt[0];
+            farm.centerLon = firstPt[1];
+          }
+          await persist();
+          renderAll();
+          setView('map');
+          setTimeout(() => geoMap?.fit(), 120);
+          toast(`Imported ${parsed.length} field ${parsed.length === 1 ? 'boundary' : 'boundaries'}`);
+        } catch {
+          toast('Could not parse GeoJSON or KML file');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+    $('crops-export-geo').addEventListener('click', () => {
+      const count = window.AcrelineStorage.exportFieldsGeoJSON(farmFields(), activeFarm());
+      toast(count ? `Exported ${count} GPS field boundaries as GeoJSON` : 'No GPS boundaries yet to export');
+    });
+
+    // Satellite GPS map controls
+    const setGeoTool = (tool) => {
+      if (!geoMap) return;
+      geoMap.setTool(tool);
+      ['btn-geo-pin', 'btn-geo-draw', 'btn-geo-measure'].forEach((id) => $(id).classList.remove('active'));
+      const banner = $('geo-tool-banner');
+      $('geo-undo-btn').hidden = true;
+      $('geo-done-btn').hidden = true;
+      if (tool === 'pan') { banner.hidden = true; return; }
+      banner.hidden = false;
+      if (tool === 'pin') {
+        $('btn-geo-pin').classList.add('active');
+        $('geo-tool-banner-text').textContent = 'Tap satellite map to drop a GPS observation pin';
+      } else if (tool === 'draw') {
+        $('btn-geo-draw').classList.add('active');
+        $('geo-tool-banner-text').textContent = 'Tap field corners on satellite map (min 3 points)';
+        $('geo-undo-btn').hidden = false;
+        $('geo-done-btn').hidden = false;
+      } else if (tool === 'measure') {
+        $('btn-geo-measure').classList.add('active');
+        $('geo-tool-banner-text').textContent = 'Tap two points to measure ground distance';
+        $('geo-undo-btn').hidden = false;
+      }
+    };
+    document.querySelectorAll('[data-basemap]').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('[data-basemap]').forEach((x) => x.classList.toggle('active', x === b));
+        geoMap?.setBasemap(b.dataset.basemap);
+      });
+    });
+    $('btn-geo-zoom-in').addEventListener('click', () => geoMap?.zoomIn());
+    $('btn-geo-zoom-out').addEventListener('click', () => geoMap?.zoomOut());
+    $('btn-geo-fit').addEventListener('click', () => geoMap?.fit());
+    $('btn-geo-locate').addEventListener('click', (e) => {
+      if (!geoMap) return;
+      const active = geoMap.locateUser((err) => toast(err));
+      e.currentTarget.classList.toggle('active', Boolean(active));
+      if (active) toast('Live GPS tracking enabled');
+    });
+    $('btn-geo-drone').addEventListener('click', (e) => {
+      if (!geoMap) return;
+      const next = !geoMap.showDroneOverlay;
+      e.currentTarget.classList.toggle('active', next);
+      e.currentTarget.setAttribute('aria-pressed', String(next));
+      geoMap.setShowDroneOverlay(next);
+      $('geo-drone-bar').hidden = !(next && currentCapture()?.src);
+    });
+    $('btn-geo-fields').addEventListener('click', (e) => {
+      if (!geoMap) return;
+      geoMap.showFields = !geoMap.showFields;
+      e.currentTarget.classList.toggle('active', geoMap.showFields);
+      e.currentTarget.setAttribute('aria-pressed', String(geoMap.showFields));
+      geoMap.renderFields();
+    });
+    $('btn-geo-pins').addEventListener('click', (e) => {
+      if (!geoMap) return;
+      geoMap.showPins = !geoMap.showPins;
+      e.currentTarget.classList.toggle('active', geoMap.showPins);
+      e.currentTarget.setAttribute('aria-pressed', String(geoMap.showPins));
+      geoMap.renderPins();
+    });
+    $('btn-geo-pin').addEventListener('click', () => setGeoTool(geoMap?.tool === 'pin' ? 'pan' : 'pin'));
+    $('btn-geo-draw').addEventListener('click', () => setGeoTool(geoMap?.tool === 'draw' ? 'pan' : 'draw'));
+    $('btn-geo-measure').addEventListener('click', () => setGeoTool(geoMap?.tool === 'measure' ? 'pan' : 'measure'));
+    $('btn-geo-sheet').addEventListener('click', () => $('inspector').classList.toggle('open'));
+    $('geo-undo-btn').addEventListener('click', () => geoMap?.undoToolPoint());
+    $('geo-cancel-btn').addEventListener('click', () => setGeoTool('pan'));
+    $('geo-done-btn').addEventListener('click', () => {
+      if (geoMap?.tool === 'draw' && geoMap.drawPoints.length >= 3) {
+        const pts = geoMap.drawPoints.slice();
+        setGeoTool('pan');
+        openFieldModal(null, pts, true);
+      } else {
+        toast('Tap at least 3 corners to save a GPS field');
+      }
+    });
+    $('geo-drone-opacity').addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      $('geo-drone-opacity-val').textContent = `${v}%`;
+      geoMap?.setDroneOpacity(v / 100);
+    });
+
+    $('livestock-add-btn').addEventListener('click', openAddHerdModal);
+    $('notes-drop-pin').addEventListener('click', () => activateTool('pin'));
+    $('notes-add-task').addEventListener('click', openTaskModal);
+
+    // Notes filter bar
+    document.querySelectorAll('[data-nfilter]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.notesFilter = b.dataset.nfilter;
+        document.querySelectorAll('[data-nfilter]').forEach((x) => x.classList.toggle('active', x === b));
+        renderNotesView();
+      });
+    });
+
+    // Modal close
+    $('modal-close').addEventListener('click', closeModal);
+    $('modal-backdrop').addEventListener('click', (e) => { if (e.target === $('modal-backdrop')) closeModal(); });
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.target.matches('input, textarea, select')) return;
+      if (e.key === 'Escape') {
+        if (!$('modal-backdrop').hidden) closeModal();
+        else if (map.tool !== 'pan') activateTool('pan');
+      } else if (state.view === 'map' && e.key === 'ArrowRight') {
+        const list = farmCaptures();
+        const i = list.findIndex((c) => c.id === state.primaryCaptureId);
+        if (i < list.length - 1) { state.primaryCaptureId = list[i + 1].id; renderAllMapUI(); }
+      } else if (state.view === 'map' && e.key === 'ArrowLeft') {
+        const list = farmCaptures();
+        const i = list.findIndex((c) => c.id === state.primaryCaptureId);
+        if (i > 0) { state.primaryCaptureId = list[i - 1].id; renderAllMapUI(); }
+      } else if (state.view === 'map' && e.key === ' ') {
+        e.preventDefault();
+        state.playing ? stopTimelapse() : startTimelapse();
+      }
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
