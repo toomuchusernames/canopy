@@ -152,22 +152,32 @@
     return new Blob([arr], { type: mime });
   }
 
-  async function uploadCaptureImage(capture, userId) {
-    if (!capture.src || !capture.src.startsWith('data:image/')) return capture.storagePath || null;
-    const path = `${userId}/${capture.farmId}/${capture.id}.jpg`;
-    const blob = dataUrlToBlob(capture.src);
+  function inferMediaType(path) {
+    if (!path) return 'image';
+    return /\.(mp4|mov|webm|m4v)(\?|$)/i.test(path) ? 'video' : 'image';
+  }
+
+  async function uploadMediaBlob(path, blob, fallbackType = 'image/jpeg') {
     const cfg = getConfig();
     const res = await fetch(`${cfg.url}/storage/v1/object/drone-imagery/${path}`, {
       method: 'POST',
       headers: {
         apikey: cfg.anonKey,
         Authorization: `Bearer ${getSession().access_token}`,
-        'Content-Type': blob.type || 'image/jpeg',
+        'Content-Type': blob.type || fallbackType,
         'x-upsert': 'true'
       },
       body: blob
     });
-    if (!res.ok) throw new Error(`Photo upload failed (${res.status})`);
+    if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+    return path;
+  }
+
+  async function uploadCaptureImage(capture, userId) {
+    if (!capture.src || !capture.src.startsWith('data:image/')) return capture.storagePath || null;
+    const path = `${userId}/${capture.farmId}/${capture.id}.jpg`;
+    const blob = dataUrlToBlob(capture.src);
+    await uploadMediaBlob(path, blob, 'image/jpeg');
     capture.storagePath = path;
     return path;
   }
@@ -221,7 +231,8 @@
     return {
       id: r.id, farmId: r.farm_id, date: r.date, label: r.label, shortDate: r.short_date,
       source: r.source, altitudeFt: r.altitude_ft, gsdCm: r.gsd_cm, rainfallIn: r.rainfall_in, tempF: r.temp_f,
-      storagePath: r.storage_path, lat: r.lat, lon: r.lon, bounds: r.bounds,
+      storagePath: r.storage_path, mediaType: inferMediaType(r.storage_path),
+      lat: r.lat, lon: r.lon, bounds: r.bounds,
       offsetX: r.offset_x || 0, offsetY: r.offset_y || 0, scale: r.scale || 1, rotation: r.rotation || 0,
       notes: r.notes || '', updatedAt: r.updated_at
     };
@@ -281,12 +292,14 @@
   function rowToObs(r) {
     const raw = r.notes || '';
     const m = raw.match(PHOTO_TAG_RE);
+    const photoPath = m ? m[1] : null;
     return {
       id: r.id, farmId: r.farm_id, captureId: r.capture_id, fieldId: r.field_id,
       title: r.title, category: r.category, severity: r.severity, status: r.status, date: r.date,
       x: r.x, y: r.y, lat: r.lat, lon: r.lon,
       notes: raw.replace(PHOTO_TAG_RE, '').trim(),
-      photoPath: m ? m[1] : null,
+      photoPath,
+      photoMediaType: inferMediaType(photoPath),
       updatedAt: r.updated_at
     };
   }
@@ -356,37 +369,52 @@
       if (!f.isDemo) farmOwnerById.set(f.id, f.ownerUserId || uid);
     }
 
-    // 1. Upload any new local drone photos into the farm OWNER's private folder
+    // 1. Upload any new local drone photos or videos into the farm OWNER's private folder
     for (const c of (localState.captures || [])) {
       if (demoFarmIds.has(c.farmId)) continue;
-      if (c.src && c.src.startsWith('data:image/') && !c.storagePath) {
-        const ownerId = c.ownerUserId || farmOwnerById.get(c.farmId) || uid;
+      if (c.storagePath) continue;
+      const ownerId = c.ownerUserId || farmOwnerById.get(c.farmId) || uid;
+      if (c.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(c.src)) {
+        const blob = await window.AcrelineStorage?.getMediaBlob?.(c.id);
+        if (blob) {
+          c.ownerUserId = ownerId;
+          const ext = c.fileExt || (blob.type?.includes('quicktime') ? 'mov' : blob.type?.includes('webm') ? 'webm' : 'mp4');
+          const path = `${ownerId}/${c.farmId}/${c.id}.${ext}`;
+          try {
+            await uploadMediaBlob(path, blob, blob.type || 'video/mp4');
+            c.storagePath = path;
+            c.mediaType = 'video';
+          } catch (e) { console.warn('Video sync skipped:', e); }
+        }
+      } else if (c.src && c.src.startsWith('data:image/')) {
         c.ownerUserId = ownerId;
         try { await uploadCaptureImage(c, ownerId); } catch (e) { console.warn('Photo sync skipped:', e); }
       }
     }
 
-    // 1b. Upload any new ground-level observation pin photos into the farm OWNER's private folder
+    // 1b. Upload any new ground-level observation pin photos or videos into the farm OWNER's private folder
     for (const o of (localState.observations || [])) {
       if (demoFarmIds.has(o.farmId)) continue;
-      if (o.photoSrc && o.photoSrc.startsWith('data:image/') && !o.photoPath) {
-        const ownerId = o.ownerUserId || farmOwnerById.get(o.farmId) || uid;
+      if (o.photoPath) continue;
+      const ownerId = o.ownerUserId || farmOwnerById.get(o.farmId) || uid;
+      if (o.photoMediaType === 'video') {
+        const blob = await window.AcrelineStorage?.getMediaBlob?.(o.id);
+        if (blob) {
+          o.ownerUserId = ownerId;
+          const ext = o.photoExt || (blob.type?.includes('quicktime') ? 'mov' : blob.type?.includes('webm') ? 'webm' : 'mp4');
+          const path = `${ownerId}/${o.farmId}/obs/${o.id}.${ext}`;
+          try {
+            await uploadMediaBlob(path, blob, blob.type || 'video/mp4');
+            o.photoPath = path;
+          } catch (e) { console.warn('Pin video sync skipped:', e); }
+        }
+      } else if (o.photoSrc && o.photoSrc.startsWith('data:image/')) {
         o.ownerUserId = ownerId;
         const path = `${ownerId}/${o.farmId}/obs/${o.id}.jpg`;
         try {
           const blob = dataUrlToBlob(o.photoSrc);
-          const cfg = getConfig();
-          const upRes = await fetch(`${cfg.url}/storage/v1/object/drone-imagery/${path}`, {
-            method: 'POST',
-            headers: {
-              apikey: cfg.anonKey,
-              Authorization: `Bearer ${getSession().access_token}`,
-              'Content-Type': blob.type || 'image/jpeg',
-              'x-upsert': 'true'
-            },
-            body: blob
-          });
-          if (upRes.ok) o.photoPath = path;
+          await uploadMediaBlob(path, blob, 'image/jpeg');
+          o.photoPath = path;
         } catch (e) { console.warn('Pin photo sync skipped:', e); }
       }
     }
@@ -445,7 +473,10 @@
         if (!existing) {
           if (def.key === 'captures' && incoming.storagePath) {
             const url = await signedCaptureUrl(incoming.storagePath);
-            if (url) { incoming.src = url; incoming.thumb = url; }
+            if (url) {
+              incoming.src = url;
+              if (incoming.mediaType !== 'video') incoming.thumb = url;
+            }
           }
           if (def.key === 'observations' && incoming.photoPath) {
             const url = await signedCaptureUrl(incoming.photoPath);
@@ -457,17 +488,46 @@
           const locTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
           const remTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
           if (remTs > locTs) {
-            if (def.key === 'captures' && existing.src && !incoming.src) {
-              incoming.src = existing.src;
-              incoming.thumb = existing.thumb || existing.src;
+            if (def.key === 'captures') {
+              if (existing.src && !incoming.src) incoming.src = existing.src;
+              if (existing.thumb && !incoming.thumb) incoming.thumb = existing.thumb;
+              if (existing.fileExt && !incoming.fileExt) incoming.fileExt = existing.fileExt;
+              if (existing.durationSec != null && incoming.durationSec == null) incoming.durationSec = existing.durationSec;
+              if (incoming.storagePath && !incoming.src) {
+                const url = await signedCaptureUrl(incoming.storagePath);
+                if (url) {
+                  incoming.src = url;
+                  if (incoming.mediaType !== 'video' && !incoming.thumb) incoming.thumb = url;
+                }
+              }
             }
-            if (def.key === 'observations' && existing.photoSrc && !incoming.photoSrc) {
-              incoming.photoSrc = existing.photoSrc;
+            if (def.key === 'observations') {
+              if (existing.photoSrc && !incoming.photoSrc) incoming.photoSrc = existing.photoSrc;
+              if (existing.photoThumb && !incoming.photoThumb) incoming.photoThumb = existing.photoThumb;
+              if (existing.photoExt && !incoming.photoExt) incoming.photoExt = existing.photoExt;
+              if (existing.photoDurationSec != null && incoming.photoDurationSec == null) incoming.photoDurationSec = existing.photoDurationSec;
+              if (existing.photoMediaType && !incoming.photoMediaType) incoming.photoMediaType = existing.photoMediaType;
+              if (incoming.photoPath && !incoming.photoSrc) {
+                const url = await signedCaptureUrl(incoming.photoPath);
+                if (url) incoming.photoSrc = url;
+              }
             }
             byId.set(incoming.id, incoming);
+          } else if (def.key === 'captures' && incoming.storagePath && !existing.src) {
+            const url = await signedCaptureUrl(incoming.storagePath);
+            if (url) {
+              existing.storagePath = incoming.storagePath;
+              existing.src = url;
+              if (incoming.mediaType === 'video') existing.mediaType = 'video';
+              else if (!existing.thumb) existing.thumb = url;
+            }
           } else if (def.key === 'observations' && incoming.photoPath && !existing.photoSrc) {
             const url = await signedCaptureUrl(incoming.photoPath);
-            if (url) { existing.photoPath = incoming.photoPath; existing.photoSrc = url; }
+            if (url) {
+              existing.photoPath = incoming.photoPath;
+              existing.photoSrc = url;
+              if (incoming.photoMediaType === 'video') existing.photoMediaType = 'video';
+            }
           }
         }
       }

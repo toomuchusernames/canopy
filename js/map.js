@@ -360,14 +360,24 @@
 
       const pCap = this.currentState.primaryCapture;
       const cCap = this.currentState.compareCapture;
-      if (pCap && pCap.src !== prevPrimarySrc) {
-        this.imgPrimary.src = pCap.src;
+      const displaySrc = (cap) => {
+        if (!cap) return '';
+        const isVid = cap.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(cap.storagePath || cap.src);
+        return isVid ? (cap.thumb || '') : (cap.src || '');
+      };
+      const pSrc = displaySrc(pCap);
+      const cSrc = displaySrc(cCap);
+      if (pCap && pSrc && pSrc !== this._prevPrimaryDisplaySrc) {
+        this.imgPrimary.src = pSrc;
+        this._prevPrimaryDisplaySrc = pSrc;
       }
-      if (cCap && cCap.src !== prevCompareSrc) {
-        this.imgCompare.src = cCap.src;
-        this.imgBlend.src = cCap.src;
-        this.imgSide.src = cCap.src;
+      if (cCap && cSrc && cSrc !== this._prevCompareDisplaySrc) {
+        this.imgCompare.src = cSrc;
+        this.imgBlend.src = cSrc;
+        this.imgSide.src = cSrc;
+        this._prevCompareDisplaySrc = cSrc;
       }
+      void prevPrimarySrc; void prevCompareSrc;
 
       this._sizeLayers();
       this._applyTransform();

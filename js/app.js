@@ -54,6 +54,183 @@
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   }
 
+  const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+  const VIDEO_POSTER_SVG = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">' +
+    '<rect width="320" height="180" fill="#1c241e"/>' +
+    '<circle cx="160" cy="90" r="30" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.65)" stroke-width="2.5"/>' +
+    '<path d="M152 76l24 14-24 14z" fill="#f6f4ee"/>' +
+    '</svg>'
+  );
+
+  function isVideoFile(file) {
+    if (!file) return false;
+    if (file.type && file.type.startsWith('video/')) return true;
+    return /\.(mp4|mov|webm|m4v)$/i.test(file.name || '');
+  }
+
+  function isVideoMedia(obj, isObs = false) {
+    if (!obj) return false;
+    if (isObs) {
+      if (obj.photoMediaType === 'video') return true;
+      return Boolean(window.AcrelineStorage?.isVideoUrl?.(obj.photoPath || obj.photoSrc));
+    }
+    if (obj.mediaType === 'video') return true;
+    return Boolean(window.AcrelineStorage?.isVideoUrl?.(obj.storagePath || obj.src));
+  }
+
+  function videoExtFromFile(file) {
+    const name = file?.name || '';
+    const m = name.match(/\.(mp4|mov|webm|m4v)$/i);
+    if (m) return m[1].toLowerCase();
+    const t = file?.type || '';
+    if (t.includes('quicktime')) return 'mov';
+    if (t.includes('webm')) return 'webm';
+    if (t.includes('x-m4v')) return 'm4v';
+    return 'mp4';
+  }
+
+  function formatDuration(sec) {
+    if (!sec || !isFinite(sec) || sec <= 0) return '';
+    const total = Math.round(sec);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  function formatFileMB(bytes) {
+    if (!bytes || !isFinite(bytes)) return '';
+    const mb = bytes / (1024 * 1024);
+    return mb < 1 ? `${Math.round(bytes / 1024)} KB` : `${mb.toFixed(1)} MB`;
+  }
+
+  function processVideoFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file) { reject(new Error('No video file selected')); return; }
+      if (file.size > MAX_VIDEO_BYTES) {
+        reject(new Error(`"${file.name}" is ${formatFileMB(file.size)}. Videos must be 50 MB or smaller.`));
+        return;
+      }
+      const ext = videoExtFromFile(file);
+      const objectUrl = URL.createObjectURL(file);
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.src = objectUrl;
+
+      let settled = false;
+      const finish = (thumb, durationSec, w, h) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        video.removeAttribute('src');
+        try { video.load(); } catch (_) {}
+        resolve({
+          file,
+          isVideo: true,
+          blob: file,
+          ext,
+          thumb: thumb || VIDEO_POSTER_SVG,
+          durationSec: (durationSec && isFinite(durationSec)) ? durationSec : null,
+          w: w || 0,
+          h: h || 0,
+          src: objectUrl,
+          sizeBytes: file.size
+        });
+      };
+
+      // iOS Safari/DuckDuckGo can block offscreen video seek before a user gesture
+      const timer = setTimeout(() => {
+        finish(VIDEO_POSTER_SVG, video.duration, video.videoWidth, video.videoHeight);
+      }, 4000);
+
+      video.onloadedmetadata = () => {
+        const dur = video.duration;
+        const targetTime = (dur && isFinite(dur) && dur > 0) ? Math.min(0.5, dur * 0.25) : 0;
+        try {
+          video.currentTime = targetTime;
+        } catch (_) {
+          finish(VIDEO_POSTER_SVG, dur, video.videoWidth, video.videoHeight);
+        }
+      };
+
+      video.onseeked = () => {
+        try {
+          const vw = video.videoWidth || 320;
+          const vh = video.videoHeight || 180;
+          const canvas = document.createElement('canvas');
+          canvas.width = 320;
+          canvas.height = Math.round((vh / vw) * 320) || 180;
+          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+          const thumb = canvas.toDataURL('image/jpeg', 0.78);
+          finish(thumb, video.duration, vw, vh);
+        } catch (_) {
+          finish(VIDEO_POSTER_SVG, video.duration, video.videoWidth, video.videoHeight);
+        }
+      };
+
+      video.onerror = () => finish(VIDEO_POSTER_SVG, null, 0, 0);
+    });
+  }
+
+  async function rehydrateVideoUrls() {
+    if (!state.data || !window.AcrelineStorage?.getMediaBlob) return;
+    for (const c of (state.data.captures || [])) {
+      if (!isVideoMedia(c, false)) continue;
+      if (!c.src || c.src.startsWith('blob:')) {
+        const blob = await window.AcrelineStorage.getMediaBlob(c.id);
+        if (blob) {
+          c.src = URL.createObjectURL(blob);
+          c.mediaType = 'video';
+        } else if (c.src && c.src.startsWith('blob:')) {
+          c.src = null; // clear dead blob URL so cloud sync pulls a fresh signed URL
+        }
+      }
+      if (!c.thumb || window.AcrelineStorage.isVideoUrl(c.thumb)) {
+        c.thumb = VIDEO_POSTER_SVG;
+      }
+    }
+    for (const o of (state.data.observations || [])) {
+      if (!isVideoMedia(o, true)) continue;
+      if (!o.photoSrc || o.photoSrc.startsWith('blob:')) {
+        const blob = await window.AcrelineStorage.getMediaBlob(o.id);
+        if (blob) {
+          o.photoSrc = URL.createObjectURL(blob);
+          o.photoMediaType = 'video';
+        } else if (o.photoSrc && o.photoSrc.startsWith('blob:')) {
+          o.photoSrc = null;
+        }
+      }
+      if (!o.photoThumb || window.AcrelineStorage.isVideoUrl(o.photoThumb)) {
+        o.photoThumb = VIDEO_POSTER_SVG;
+      }
+    }
+  }
+
+  function openVideoModal(cap) {
+    if (!cap) return;
+    const durLabel = cap.durationSec ? formatDuration(cap.durationSec) : '';
+    openModal(cap.label || 'Aerial Video', `
+      ${cap.src
+        ? `<video class="video-player-full" controls playsinline autoplay src="${escapeHTML(cap.src)}" poster="${escapeHTML(cap.thumb || VIDEO_POSTER_SVG)}"></video>`
+        : `<p class="insp-sub">Video file isn't available locally yet. Tap Sync to stream it from the cloud.</p>`}
+      <div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">
+          <span class="badge badge-brand">${escapeHTML(cap.source || 'Drone Video')}</span>
+          <span class="insp-sub mono" style="margin:0;">${escapeHTML(fmtDate(cap.date))}${durLabel ? ` · ${escapeHTML(durLabel)}` : ''}</span>
+        </div>
+        ${cap.notes ? `<p class="insp-sub" style="margin:4px 0 0;">${escapeHTML(cap.notes)}</p>` : ''}
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="m-cancel">Close</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+    });
+  }
+
   function toast(msg) {
     const region = $('toast-region');
     const div = document.createElement('div');
@@ -219,9 +396,9 @@
       state.lastSyncError = null;
       state.lastSyncTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
       updateSyncBadge('synced', 'Synced');
+      if (manual || !state.playing) renderAll();
       if (manual) {
-        renderAll();
-        toast('Synced farm records & drone photos with cloud');
+        toast('Synced farm records, photos & videos with cloud');
       }
     } catch (err) {
       state.lastSyncError = err.message || 'Cloud sync failed';
@@ -379,12 +556,12 @@
       geoMap.updateData(payload);
       geoMap.invalidate();
       const bar = $('geo-drone-bar');
-      if (bar) bar.hidden = !(pCap && pCap.src && geoMap.showDroneOverlay);
+      if (bar) bar.hidden = !(pCap && pCap.src && !isVideoMedia(pCap, false) && geoMap.showDroneOverlay);
     } else {
       map.updateData(payload);
     }
 
-    $('stamp-primary-text').textContent = pCap ? `${fmtDate(pCap.date)} · ${pCap.label}` : 'No aerial photo';
+    $('stamp-primary-text').textContent = pCap ? `${fmtDate(pCap.date)} · ${pCap.label}` : 'No aerial media';
     $('stamp-compare-text').textContent = cCap ? `${fmtDate(cCap.date)} · ${cCap.label}` : 'No compare photo';
     $('stamp-side-text').textContent = cCap ? `${fmtDate(cCap.date)} · ${cCap.label}` : 'No compare photo';
     $('compare-date-short').textContent = cCap ? `vs ${fmtShort(cCap.date)}` : 'Compare';
@@ -396,11 +573,15 @@
     strip.innerHTML = caps.map((c) => {
       const isActive = c.id === state.primaryCaptureId;
       const isComp = map.compareMode !== 'single' && c.id === state.compareCaptureId;
+      const isVid = isVideoMedia(c, false);
+      const thumbSrc = isVid ? (c.thumb || VIDEO_POSTER_SVG) : (c.thumb || c.src);
+      const durText = isVid ? (formatDuration(c.durationSec) || 'Video') : '';
       return `
         <button class="film-card${isActive ? ' active' : ''}${isComp ? ' is-compare' : ''}" data-cap-id="${escapeHTML(c.id)}" role="option" aria-selected="${isActive}">
           <div class="film-thumb-wrap">
-            <img class="film-thumb" src="${escapeHTML(c.thumb || c.src)}" alt="${escapeHTML(c.label)}" loading="lazy" />
+            <img class="film-thumb" src="${escapeHTML(thumbSrc)}" alt="${escapeHTML(c.label)}" loading="lazy" />
             ${isActive ? '<span class="film-tag">Active</span>' : isComp ? '<span class="film-tag" style="background:#B97324">Compare</span>' : ''}
+            ${isVid ? `<span class="video-badge"><svg class="ic"><use href="#ic-play"/></svg>${escapeHTML(durText)}</span>` : ''}
           </div>
           <div class="film-meta">
             <span class="film-date mono">${escapeHTML(c.shortDate || fmtShort(c.date))}</span>
@@ -419,7 +600,7 @@
     });
 
     const compSelect = $('select-compare-capture');
-    compSelect.innerHTML = caps.map((c) => `<option value="${escapeHTML(c.id)}" ${c.id === state.compareCaptureId ? 'selected' : ''}>${escapeHTML(fmtDate(c.date))} — ${escapeHTML(c.label)}</option>`).join('');
+    compSelect.innerHTML = caps.map((c) => `<option value="${escapeHTML(c.id)}" ${c.id === state.compareCaptureId ? 'selected' : ''}>${escapeHTML(fmtDate(c.date))} — ${escapeHTML(c.label)}${isVideoMedia(c, false) ? ' (Video)' : ''}</option>`).join('');
   }
 
   async function renderInspector() {
@@ -430,44 +611,64 @@
 
     if (state.itab === 'flight') {
       if (!pCap) {
-        body.innerHTML = `<div class="insp-card"><p class="insp-sub">No aerial flights uploaded yet.</p><button class="btn btn-primary btn-sm" id="insp-add-photo">Import First Photo</button></div>`;
+        body.innerHTML = `<div class="insp-card"><p class="insp-sub">No aerial flights uploaded yet.</p><button class="btn btn-primary btn-sm" id="insp-add-photo">Import First Photo / Video</button></div>`;
         body.querySelector('#insp-add-photo')?.addEventListener('click', () => openUploadModal());
         return;
       }
+      const pIsVid = isVideoMedia(pCap, false);
+      const pDur = pIsVid ? formatDuration(pCap.durationSec) : '';
       body.innerHTML = `
         <div class="insp-card">
           <div class="insp-field-head">
             <div>
               <h3 class="insp-title">${escapeHTML(pCap.label)}</h3>
-              <p class="insp-sub mono">${escapeHTML(fmtDate(pCap.date))}</p>
+              <p class="insp-sub mono">${escapeHTML(fmtDate(pCap.date))}${pDur ? ` · ${escapeHTML(pDur)}` : ''}</p>
             </div>
-            <span class="badge badge-brand">${escapeHTML(pCap.source || 'Aerial')}</span>
+            <span class="badge badge-brand">${escapeHTML(pCap.source || (pIsVid ? 'Drone Video' : 'Aerial'))}</span>
           </div>
-          <img src="${escapeHTML(pCap.thumb || pCap.src)}" alt="${escapeHTML(pCap.label)}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:9px;margin-top:10px;" />
+          ${pIsVid
+            ? (pCap.src
+              ? `<video class="video-player-inline" controls playsinline poster="${escapeHTML(pCap.thumb || VIDEO_POSTER_SVG)}" src="${escapeHTML(pCap.src)}"></video>`
+              : `<div style="margin-top:10px;padding:12px;border-radius:9px;background:var(--bg);font-size:12px;color:var(--ink-2);">Sync to stream this video from the cloud.</div>`)
+            : `<img src="${escapeHTML(pCap.thumb || pCap.src)}" alt="${escapeHTML(pCap.label)}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:9px;margin-top:10px;" />`}
           <div class="insp-stats">
             <div class="stat-mini"><div class="stat-mini-label">Altitude</div><div class="stat-mini-val mono">${pCap.altitudeFt || 360} ft</div></div>
             <div class="stat-mini"><div class="stat-mini-label">Rain (30d)</div><div class="stat-mini-val mono">${pCap.rainfallIn ?? '—'} in</div></div>
             <div class="stat-mini"><div class="stat-mini-label">Temp</div><div class="stat-mini-val mono">${pCap.tempF ?? '—'}°F</div></div>
           </div>
           <p class="insp-sub" style="margin-top:10px;">${escapeHTML(pCap.notes || 'No flight notes added.')}</p>
+          ${pIsVid ? `
+            <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+              <button class="btn btn-xs btn-primary" id="vid-play-full"><svg class="ic" style="width:12px;height:12px;"><use href="#ic-play"/></svg>Play Fullscreen</button>
+              <button class="btn btn-xs btn-ghost" id="align-upload">Add Photo / Video</button>
+            </div>
+          ` : ''}
         </div>
 
-        <div class="insp-card">
-          <div class="section-label">Image Alignment (Overlay Fine-Tune)</div>
-          <div class="field-group"><label>Horizontal Offset <span class="mono" id="align-x-val">${((pCap.offsetX || 0) * 100).toFixed(1)}%</span></label>
-            <input type="range" min="-0.2" max="0.2" step="0.002" value="${pCap.offsetX || 0}" id="align-x" /></div>
-          <div class="field-group" style="margin-top:6px;"><label>Vertical Offset <span class="mono" id="align-y-val">${((pCap.offsetY || 0) * 100).toFixed(1)}%</span></label>
-            <input type="range" min="-0.2" max="0.2" step="0.002" value="${pCap.offsetY || 0}" id="align-y" /></div>
-          <div class="field-group" style="margin-top:6px;"><label>Scale <span class="mono" id="align-s-val">${(pCap.scale || 1).toFixed(2)}×</span></label>
-            <input type="range" min="0.5" max="1.6" step="0.005" value="${pCap.scale || 1}" id="align-s" /></div>
-          <div class="field-group" style="margin-top:6px;"><label>Rotation <span class="mono" id="align-r-val">${(pCap.rotation || 0).toFixed(1)}°</span></label>
-            <input type="range" min="-180" max="180" step="0.5" value="${pCap.rotation || 0}" id="align-r" /></div>
-          <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
-            <button class="btn btn-xs btn-ghost" id="align-reset">Reset</button>
-            <button class="btn btn-xs btn-primary" id="align-upload">Add Drone Photo</button>
+        ${pIsVid ? `
+          <div class="insp-card">
+            <div class="section-label">Aerial Video Clip</div>
+            <p class="insp-sub" style="margin:0;">Videos stay in your Flight inspector &amp; Imagery archive so your flat map and satellite view stay fast and clear.</p>
           </div>
-        </div>
+        ` : `
+          <div class="insp-card">
+            <div class="section-label">Image Alignment (Overlay Fine-Tune)</div>
+            <div class="field-group"><label>Horizontal Offset <span class="mono" id="align-x-val">${((pCap.offsetX || 0) * 100).toFixed(1)}%</span></label>
+              <input type="range" min="-0.2" max="0.2" step="0.002" value="${pCap.offsetX || 0}" id="align-x" /></div>
+            <div class="field-group" style="margin-top:6px;"><label>Vertical Offset <span class="mono" id="align-y-val">${((pCap.offsetY || 0) * 100).toFixed(1)}%</span></label>
+              <input type="range" min="-0.2" max="0.2" step="0.002" value="${pCap.offsetY || 0}" id="align-y" /></div>
+            <div class="field-group" style="margin-top:6px;"><label>Scale <span class="mono" id="align-s-val">${(pCap.scale || 1).toFixed(2)}×</span></label>
+              <input type="range" min="0.5" max="1.6" step="0.005" value="${pCap.scale || 1}" id="align-s" /></div>
+            <div class="field-group" style="margin-top:6px;"><label>Rotation <span class="mono" id="align-r-val">${(pCap.rotation || 0).toFixed(1)}°</span></label>
+              <input type="range" min="-180" max="180" step="0.5" value="${pCap.rotation || 0}" id="align-r" /></div>
+            <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+              <button class="btn btn-xs btn-ghost" id="align-reset">Reset</button>
+              <button class="btn btn-xs btn-primary" id="align-upload">Add Photo / Video</button>
+            </div>
+          </div>
+        `}
       `;
+      body.querySelector('#vid-play-full')?.addEventListener('click', () => openVideoModal(pCap));
       const updateAlign = async () => {
         pCap.offsetX = parseFloat(body.querySelector('#align-x').value);
         pCap.offsetY = parseFloat(body.querySelector('#align-y').value);
@@ -501,31 +702,40 @@
           <button class="btn btn-xs btn-primary" id="insp-new-pin">+ Drop Pin</button>
         </div>
         <div class="field-list-compact">
-          ${obsList.map((o) => `
+          ${obsList.map((o) => {
+            const isVid = isVideoMedia(o, true);
+            const hasMedia = Boolean(o.photoSrc || o.photoThumb || o.photoPath);
+            const thumbSrc = isVid ? (o.photoThumb || VIDEO_POSTER_SVG) : o.photoSrc;
+            const durText = isVid ? (formatDuration(o.photoDurationSec) || 'Video') : '';
+            return `
             <div class="field-row-btn${o.id === state.selectedObsId ? ' selected' : ''}" data-obs-id="${escapeHTML(o.id)}">
               <div class="row-main">
                 <div class="row-title">${escapeHTML(o.title)}</div>
                 <div class="row-meta">${escapeHTML(o.category)} · ${escapeHTML(fmtShort(o.date))}</div>
                 <div class="row-meta" style="margin-top:3px;">${escapeHTML(o.notes)}</div>
-                ${o.photoSrc ? `<img class="obs-thumb obs-photo-open" data-oid="${escapeHTML(o.id)}" src="${escapeHTML(o.photoSrc)}" alt="${escapeHTML(o.title)} photo" />` : ''}
+                ${hasMedia && thumbSrc ? `
+                  <div class="obs-media-wrap obs-photo-open" data-oid="${escapeHTML(o.id)}">
+                    <img class="obs-thumb" src="${escapeHTML(thumbSrc)}" alt="${escapeHTML(o.title)} ${isVid ? 'video' : 'photo'}" />
+                    ${isVid ? `<span class="video-badge"><svg class="ic"><use href="#ic-play"/></svg>${escapeHTML(durText)}</span>` : ''}
+                  </div>` : ''}
               </div>
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
                 ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : o.severity)}
-                <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">${o.photoSrc ? 'Photo' : '+ Photo'}</button>
+                <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">${hasMedia ? (isVid ? 'Video' : 'Photo') : '+ Media'}</button>
                 <button class="btn btn-xs btn-ghost obs-toggle-btn" data-oid="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
               </div>
-            </div>
-          `).join('')}
+            </div>`;
+          }).join('')}
         </div>
       `;
       body.querySelector('#insp-new-pin')?.addEventListener('click', () => {
         if (isGeoMode()) $('btn-geo-pin')?.click();
         else activateTool('pin');
       });
-      body.querySelectorAll('.obs-photo-open').forEach((img) => {
-        img.addEventListener('click', (e) => {
+      body.querySelectorAll('.obs-photo-open').forEach((el) => {
+        el.addEventListener('click', (e) => {
           e.stopPropagation();
-          const o = obsList.find((x) => x.id === img.dataset.oid);
+          const o = obsList.find((x) => x.id === el.dataset.oid);
           if (o) openObsPhotoModal(o);
         });
       });
@@ -534,7 +744,7 @@
           e.stopPropagation();
           const o = state.data.observations.find((x) => x.id === btn.dataset.oid);
           if (!o) return;
-          if (o.photoSrc) openObsPhotoModal(o);
+          if (o.photoSrc || o.photoThumb || o.photoPath) openObsPhotoModal(o);
           else pickAndAttachObsPhoto(o);
         });
       });
@@ -658,38 +868,62 @@
   function renderTimelineView() {
     const caps = farmCaptures().slice().reverse();
     const grid = $('timeline-grid');
-    grid.innerHTML = caps.map((c) => `
+    grid.innerHTML = caps.map((c) => {
+      const isVid = isVideoMedia(c, false);
+      const imgSrc = isVid ? (c.thumb || VIDEO_POSTER_SVG) : (c.src || c.thumb);
+      const durText = isVid ? (formatDuration(c.durationSec) || 'Video') : '';
+      return `
       <article class="capture-card">
-        <div class="capture-img-wrap">
-          <img src="${escapeHTML(c.src)}" alt="${escapeHTML(c.label)}" loading="lazy" />
+        <div class="capture-img-wrap${isVid ? ' cap-play-trigger' : ''}" ${isVid ? `data-id="${escapeHTML(c.id)}" style="cursor:pointer;"` : ''}>
+          <img src="${escapeHTML(imgSrc)}" alt="${escapeHTML(c.label)}" loading="lazy" />
           <span class="capture-date-chip">${escapeHTML(fmtDate(c.date))}</span>
+          ${isVid ? `
+            <div class="video-play-overlay"><div class="video-play-circle"><svg class="ic"><use href="#ic-play"/></svg></div></div>
+            <span class="video-badge"><svg class="ic"><use href="#ic-play"/></svg>${escapeHTML(durText)}</span>
+          ` : ''}
         </div>
         <div class="capture-card-body">
           <div class="card-title-row">
             <h3 class="card-title">${escapeHTML(c.label)}</h3>
-            <span class="badge badge-brand">${escapeHTML(c.source || 'Aerial')}</span>
+            <span class="badge badge-brand">${escapeHTML(c.source || (isVid ? 'Drone Video' : 'Aerial'))}</span>
           </div>
           <p class="insp-sub">${escapeHTML(c.notes || 'No flight notes recorded.')}</p>
           <div class="kv-grid">
             <div><div class="kv-label">Altitude</div><div class="kv-val mono">${c.altitudeFt || 360} ft</div></div>
-            <div><div class="kv-label">Resolution</div><div class="kv-val mono">${c.gsdCm || 2.8} cm/px</div></div>
+            <div><div class="kv-label">${isVid ? 'Duration' : 'Resolution'}</div><div class="kv-val mono">${isVid ? escapeHTML(durText) : `${c.gsdCm || 2.8} cm/px`}</div></div>
             <div><div class="kv-label">Rainfall (30d)</div><div class="kv-val mono">${c.rainfallIn ?? '—'} in</div></div>
             <div><div class="kv-label">Temp</div><div class="kv-val mono">${c.tempF ?? '—'}°F</div></div>
           </div>
           <div class="card-actions">
-            <button class="btn btn-primary btn-xs cap-open-btn" data-id="${escapeHTML(c.id)}">Open on Map</button>
-            <button class="btn btn-ghost btn-xs cap-comp-btn" data-id="${escapeHTML(c.id)}">Split Compare</button>
+            ${isVid
+              ? `<button class="btn btn-primary btn-xs cap-play-btn" data-id="${escapeHTML(c.id)}"><svg class="ic" style="width:12px;height:12px;"><use href="#ic-play"/></svg>Play Video</button>
+                 <button class="btn btn-ghost btn-xs cap-open-btn" data-id="${escapeHTML(c.id)}">Flight Info</button>`
+              : `<button class="btn btn-primary btn-xs cap-open-btn" data-id="${escapeHTML(c.id)}">Open on Map</button>
+                 <button class="btn btn-ghost btn-xs cap-comp-btn" data-id="${escapeHTML(c.id)}">Split Compare</button>`}
             ${caps.length > 1 ? `<button class="btn btn-ghost btn-xs cap-del-btn" data-id="${escapeHTML(c.id)}" title="Delete capture"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>` : ''}
           </div>
         </div>
-      </article>
-    `).join('');
+      </article>`;
+    }).join('');
 
+    grid.querySelectorAll('.cap-play-btn, .cap-play-trigger').forEach((el) => {
+      el.addEventListener('click', () => {
+        const cap = caps.find((c) => c.id === el.dataset.id);
+        if (cap) openVideoModal(cap);
+      });
+    });
     grid.querySelectorAll('.cap-open-btn').forEach((b) => {
       b.addEventListener('click', () => {
         state.primaryCaptureId = b.dataset.id;
+        const cap = caps.find((c) => c.id === b.dataset.id);
         setView('map');
         setCompareMode('single');
+        if (cap && isVideoMedia(cap, false)) {
+          state.itab = 'flight';
+          syncInspectorTabs();
+          renderInspector();
+          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+        }
       });
     });
     grid.querySelectorAll('.cap-comp-btn').forEach((b) => {
@@ -707,6 +941,7 @@
       b.addEventListener('click', async () => {
         const id = b.dataset.id;
         state.data.captures = state.data.captures.filter((c) => c.id !== id);
+        await window.AcrelineStorage?.deleteMediaBlob?.(id);
         if (state.primaryCaptureId === id) state.primaryCaptureId = farmCaptures()[0]?.id || '';
         if (state.compareCaptureId === id) state.compareCaptureId = farmCaptures()[0]?.id || '';
         state.fieldScoreCache.clear();
@@ -878,6 +1113,10 @@
     const fields = farmFields();
     $('observations-list').innerHTML = obsFiltered.length ? obsFiltered.map((o) => {
       const fld = fields.find((x) => x.id === o.fieldId);
+      const isVid = isVideoMedia(o, true);
+      const hasMedia = Boolean(o.photoSrc || o.photoThumb || o.photoPath);
+      const thumbSrc = isVid ? (o.photoThumb || VIDEO_POSTER_SVG) : o.photoSrc;
+      const durText = isVid ? (formatDuration(o.photoDurationSec) || 'Video') : '';
       return `
         <div class="record-item${o.status === 'resolved' ? ' done' : ''}">
           <div class="record-content">
@@ -888,26 +1127,30 @@
               <span>${escapeHTML(o.category)}</span>
               ${fld ? `<span>· ${escapeHTML(fld.name)}</span>` : ''}
               <span class="mono">· ${escapeHTML(fmtDate(o.date))}</span>
-              ${o.photoSrc ? `<img class="obs-thumb obs-thumb-lg obs-photo-open" data-oid="${escapeHTML(o.id)}" src="${escapeHTML(o.photoSrc)}" alt="${escapeHTML(o.title)} photo" />` : ''}
+              ${hasMedia && thumbSrc ? `
+                <div class="obs-media-wrap obs-photo-open" data-oid="${escapeHTML(o.id)}">
+                  <img class="obs-thumb obs-thumb-lg" src="${escapeHTML(thumbSrc)}" alt="${escapeHTML(o.title)} ${isVid ? 'video' : 'photo'}" />
+                  ${isVid ? `<span class="video-badge"><svg class="ic"><use href="#ic-play"/></svg>${escapeHTML(durText)}</span>` : ''}
+                </div>` : ''}
             </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:5px;">
             <button class="btn btn-xs btn-primary obs-locate-btn" data-id="${escapeHTML(o.id)}">Locate</button>
-            <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">${o.photoSrc ? 'Photo' : '+ Photo'}</button>
+            <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">${hasMedia ? (isVid ? 'Video' : 'Photo') : '+ Media'}</button>
             <button class="btn btn-xs btn-ghost obs-res-btn" data-id="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Done'}</button>
           </div>
         </div>
       `;
     }).join('') : '<div class="insp-card"><p class="insp-sub">No matching aerial observations.</p></div>';
 
-    $('observations-list').querySelectorAll('.obs-photo-open').forEach((img) => img.addEventListener('click', () => {
-      const o = obsAll.find((x) => x.id === img.dataset.oid);
+    $('observations-list').querySelectorAll('.obs-photo-open').forEach((el) => el.addEventListener('click', () => {
+      const o = obsAll.find((x) => x.id === el.dataset.oid);
       if (o) openObsPhotoModal(o);
     }));
     $('observations-list').querySelectorAll('.obs-add-photo-btn').forEach((b) => b.addEventListener('click', () => {
       const o = state.data.observations.find((x) => x.id === b.dataset.oid);
       if (!o) return;
-      if (o.photoSrc) openObsPhotoModal(o);
+      if (o.photoSrc || o.photoThumb || o.photoPath) openObsPhotoModal(o);
       else pickAndAttachObsPhoto(o);
     }));
     $('observations-list').querySelectorAll('.obs-locate-btn').forEach((b) => b.addEventListener('click', () => {
@@ -1123,16 +1366,16 @@
     let items = [];
     const today = new Date().toISOString().slice(0, 10);
 
-    openModal('Add Your Drone / Aerial Photography', `
+    openModal('Add Drone Photos or Videos', `
       <div class="dropzone" id="cap-dropzone">
         <svg class="ic" style="width:28px;height:28px;color:var(--brand);margin-bottom:4px;"><use href="#ic-drone"/></svg>
-        <div style="font-weight:700;">Drop drone photos here, browse SD card, or take a photo</div>
-        <div style="font-size:12px;color:var(--ink-2);margin-top:2px;">Supports JPG, PNG, WebP · Auto-reads EXIF date, drone model &amp; GPS · Batch upload supported</div>
-        <input type="file" id="cap-file-input" accept="image/*" multiple hidden />
-        <img id="cap-preview" class="dropzone-preview" hidden alt="Drone photo preview" />
+        <div style="font-weight:700;">Drop drone photos or videos here, browse SD card, or capture</div>
+        <div style="font-size:12px;color:var(--ink-2);margin-top:2px;">Supports JPG, PNG, WebP, MP4, MOV, WebM (videos up to 50 MB) · Auto-reads photo EXIF date, drone model &amp; GPS</div>
+        <input type="file" id="cap-file-input" accept="image/*,video/*" multiple hidden />
+        <img id="cap-preview" class="dropzone-preview" hidden alt="Drone media preview" />
         <div id="cap-exif-badge" class="badge badge-brand" hidden style="margin-top:8px;"></div>
       </div>
-      <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);cursor:pointer;">
+      <label id="cap-optimize-wrap" style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);cursor:pointer;">
         <input type="checkbox" id="cap-optimize" checked style="accent-color:var(--brand);" />
         <span>Optimize very large photos (max 2200px) so they save fast &amp; work offline on iPhone/Android</span>
       </label>
@@ -1145,6 +1388,7 @@
             <option value="DJI Mini 4 Pro"></option>
             <option value="DJI Air 3"></option>
             <option value="Drone Orthomosaic"></option>
+            <option value="Drone Video Flyover"></option>
             <option value="Satellite Export"></option>
             <option value="Fixed-Wing Survey"></option>
           </datalist>
@@ -1165,23 +1409,43 @@
       const prev = root.querySelector('#cap-preview');
       const badge = root.querySelector('#cap-exif-badge');
       const optBox = root.querySelector('#cap-optimize');
+      const optWrap = root.querySelector('#cap-optimize-wrap');
+      const alignBtn = root.querySelector('#m-save-align');
 
       const handleFiles = async (fileList) => {
-        const valid = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+        const valid = Array.from(fileList || []).filter((f) => f && (f.type.startsWith('image/') || isVideoFile(f)));
         if (!valid.length) return;
         badge.hidden = false;
-        badge.textContent = valid.length === 1 ? 'Reading image & EXIF metadata…' : `Processing ${valid.length} drone photos…`;
+        badge.textContent = valid.length === 1 ? 'Processing media…' : `Processing ${valid.length} drone files…`;
         items = [];
         for (const f of valid) {
-          items.push(await processDroneFile(f, optBox.checked));
+          if (isVideoFile(f)) {
+            try {
+              items.push(await processVideoFile(f));
+            } catch (err) {
+              toast(err.message || `Could not read video "${f.name}"`);
+            }
+          } else {
+            items.push(await processDroneFile(f, optBox.checked));
+          }
+        }
+        if (!items.length) {
+          prev.hidden = true;
+          badge.hidden = true;
+          return;
         }
         const first = items[0];
+        const hasImage = items.some((it) => !it.isVideo);
+        const videoCount = items.filter((it) => it.isVideo).length;
         prev.src = first.thumb || first.src;
         prev.hidden = false;
+        if (optWrap) optWrap.hidden = !hasImage;
+        if (alignBtn) alignBtn.hidden = !hasImage;
 
         const ex = first.exif || {};
         if (ex.date) root.querySelector('#cap-date').value = ex.date;
         if (ex.camera) root.querySelector('#cap-source').value = ex.camera;
+        else if (first.isVideo && !hasImage) root.querySelector('#cap-source').value = 'Drone Video Flyover';
         if (ex.altitudeFt) root.querySelector('#cap-alt').value = String(ex.altitudeFt);
         if (items.length === 1 && first.file?.name) {
           const clean = first.file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
@@ -1189,7 +1453,10 @@
         }
 
         const bits = [];
-        if (items.length > 1) bits.push(`${items.length} photos ready`);
+        if (items.length > 1) bits.push(`${items.length} files ready (${videoCount ? `${videoCount} video` : 'photos'})`);
+        else if (first.isVideo) bits.push('Video');
+        if (first.isVideo && first.durationSec) bits.push(formatDuration(first.durationSec));
+        if (first.isVideo && first.sizeBytes) bits.push(formatFileMB(first.sizeBytes));
         if (first.w && first.h) bits.push(`${first.w}×${first.h}px`);
         if (ex.camera) bits.push(ex.camera);
         if (ex.date) bits.push(ex.date);
@@ -1209,7 +1476,7 @@
 
       const saveItems = async (alignAfter) => {
         if (!items.length) {
-          toast('Please select one or more drone photos first');
+          toast('Please select one or more drone photos or videos first');
           return;
         }
         const prevCapId = state.primaryCaptureId;
@@ -1222,13 +1489,18 @@
         const baseNotes = root.querySelector('#cap-notes').value.trim();
 
         let lastId = null;
-        items.forEach((it, idx) => {
+        let lastIsVideo = false;
+        let videoSavedCount = 0;
+
+        for (let idx = 0; idx < items.length; idx++) {
+          const it = items[idx];
+          const id = uid('cap');
           const d = it.exif?.date || baseDate;
           const gpsNote = it.exif?.coords ? `GPS: ${it.exif.coords}` : '';
           const noteJoined = [baseNotes, gpsNote].filter(Boolean).join(' · ');
           const cleanName = it.file?.name?.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
           const cap = {
-            id: uid('cap'),
+            id,
             farmId: activeFarm().id,
             date: d,
             shortDate: fmtShort(d),
@@ -1238,8 +1510,11 @@
             gsdCm: 2.6,
             rainfallIn: baseRain,
             tempF: baseTemp,
-            src: it.src,
-            thumb: it.thumb || it.src,
+            src: it.isVideo ? it.src : it.src,
+            thumb: it.thumb || (it.isVideo ? VIDEO_POSTER_SVG : it.src),
+            mediaType: it.isVideo ? 'video' : 'image',
+            fileExt: it.isVideo ? it.ext : undefined,
+            durationSec: it.isVideo ? it.durationSec : undefined,
             notes: noteJoined,
             lat: it.exif?.lat ?? activeFarm().centerLat ?? null,
             lon: it.exif?.lon ?? activeFarm().centerLon ?? null,
@@ -1247,16 +1522,21 @@
             offsetX: 0, offsetY: 0, scale: 1, rotation: 0,
             updatedAt: new Date().toISOString()
           };
+          if (it.isVideo) {
+            await window.AcrelineStorage.putMediaBlob(id, it.blob);
+            videoSavedCount++;
+          }
           state.data.captures.push(cap);
           lastId = cap.id;
-        });
+          lastIsVideo = Boolean(it.isVideo);
+        }
 
         state.primaryCaptureId = lastId;
         state.fieldScoreCache.clear();
         await persist();
         closeModal();
         setView('map');
-        if (alignAfter && prevCapId && prevCapId !== lastId) {
+        if (alignAfter && !lastIsVideo && prevCapId && prevCapId !== lastId) {
           state.compareCaptureId = prevCapId;
           state.itab = 'flight';
           syncInspectorTabs();
@@ -1264,8 +1544,15 @@
           if (window.innerWidth <= 860) $('inspector').classList.add('open');
           toast('Slide opacity, offset, scale & rotation to align your drone photo');
         } else {
+          if (lastIsVideo) {
+            state.itab = 'flight';
+            syncInspectorTabs();
+            if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          }
           renderAll();
-          toast(items.length > 1 ? `Added ${items.length} drone photos to timeline` : 'Drone photo saved offline to timeline');
+          if (items.length > 1) toast(`Added ${items.length} aerial files to timeline`);
+          else if (videoSavedCount) toast('Drone video saved offline to timeline');
+          else toast('Drone photo saved offline to timeline');
         }
       };
 
@@ -1390,13 +1677,39 @@
   function pickAndAttachObsPhoto(obs) {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*';
+    input.accept = 'image/*,video/*';
     input.onchange = async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
+      if (isVideoFile(file)) {
+        toast('Processing video…');
+        try {
+          const res = await processVideoFile(file);
+          await window.AcrelineStorage.putMediaBlob(obs.id, res.blob);
+          obs.photoSrc = res.src;
+          obs.photoThumb = res.thumb || VIDEO_POSTER_SVG;
+          obs.photoExt = res.ext;
+          obs.photoDurationSec = res.durationSec;
+          obs.photoMediaType = 'video';
+          obs.photoPath = null; // triggers fresh upload to Storage on next sync
+          obs.ownerUserId = obs.ownerUserId || activeFarm()?.ownerUserId || null;
+          obs.updatedAt = new Date().toISOString();
+          await persist();
+          renderAll();
+          toast('Video attached to pin');
+        } catch (err) {
+          toast(err.message || 'Could not attach video');
+        }
+        return;
+      }
       toast('Attaching photo…');
       try {
+        await window.AcrelineStorage?.deleteMediaBlob?.(obs.id);
         obs.photoSrc = await compressFieldPhoto(file, 1280);
+        obs.photoThumb = null;
+        obs.photoExt = null;
+        obs.photoDurationSec = null;
+        obs.photoMediaType = 'image';
         obs.photoPath = null; // triggers fresh upload to Storage on next sync
         obs.ownerUserId = obs.ownerUserId || activeFarm()?.ownerUserId || null;
         obs.updatedAt = new Date().toISOString();
@@ -1411,18 +1724,29 @@
   }
 
   function openObsPhotoModal(obs) {
-    openModal(obs.title || 'Field Pin Photo', `
-      ${obs.photoSrc ? `<img class="obs-photo-full" src="${escapeHTML(obs.photoSrc)}" alt="${escapeHTML(obs.title)}" />` : `<p class="insp-sub">No photo attached yet.</p>`}
+    const isVid = isVideoMedia(obs, true);
+    const hasMedia = Boolean(obs.photoSrc || obs.photoThumb || obs.photoPath);
+    const durLabel = isVid && obs.photoDurationSec ? formatDuration(obs.photoDurationSec) : '';
+    const mediaHTML = isVid
+      ? (obs.photoSrc
+        ? `<video class="video-player-full" controls playsinline autoplay src="${escapeHTML(obs.photoSrc)}" poster="${escapeHTML(obs.photoThumb || VIDEO_POSTER_SVG)}"></video>`
+        : `<p class="insp-sub">Video isn't loaded locally yet. Tap Sync to stream it from the cloud.</p>`)
+      : (obs.photoSrc
+        ? `<img class="obs-photo-full" src="${escapeHTML(obs.photoSrc)}" alt="${escapeHTML(obs.title)}" />`
+        : `<p class="insp-sub">No photo or video attached yet.</p>`);
+
+    openModal(obs.title || (isVid ? 'Field Pin Video' : 'Field Pin Photo'), `
+      ${mediaHTML}
       <div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">
           ${statusBadge(obs.status === 'resolved' ? 'resolved' : obs.severity, obs.status === 'resolved' ? 'Resolved' : obs.severity)}
-          <span class="insp-sub" style="margin:0;">${escapeHTML(obs.category)} · ${escapeHTML(fmtDate(obs.date))}</span>
+          <span class="insp-sub" style="margin:0;">${escapeHTML(obs.category)} · ${escapeHTML(fmtDate(obs.date))}${durLabel ? ` · ${escapeHTML(durLabel)}` : ''}</span>
         </div>
         ${obs.notes ? `<p class="insp-sub" style="margin:4px 0 0;">${escapeHTML(obs.notes)}</p>` : ''}
       </div>
       <div class="modal-actions">
-        ${obs.photoSrc ? `<button class="btn btn-danger" id="op-remove" style="margin-right:auto;">Remove Photo</button>` : ''}
-        <button class="btn btn-ghost" id="op-replace">${obs.photoSrc ? 'Replace Photo' : 'Attach Photo'}</button>
+        ${hasMedia ? `<button class="btn btn-danger" id="op-remove" style="margin-right:auto;">${isVid ? 'Remove Video' : 'Remove Photo'}</button>` : ''}
+        <button class="btn btn-ghost" id="op-replace">${hasMedia ? 'Replace Media' : 'Attach Photo / Video'}</button>
         <button class="btn btn-primary" id="m-cancel">Done</button>
       </div>
     `, (root) => {
@@ -1432,13 +1756,18 @@
         pickAndAttachObsPhoto(obs);
       });
       root.querySelector('#op-remove')?.addEventListener('click', async () => {
+        await window.AcrelineStorage?.deleteMediaBlob?.(obs.id);
         obs.photoSrc = null;
         obs.photoPath = null;
+        obs.photoThumb = null;
+        obs.photoExt = null;
+        obs.photoDurationSec = null;
+        obs.photoMediaType = null;
         obs.updatedAt = new Date().toISOString();
         await persist();
         closeModal();
         renderAll();
-        toast('Removed photo from pin');
+        toast(isVid ? 'Removed video from pin' : 'Removed photo from pin');
       });
     });
   }
@@ -1448,6 +1777,7 @@
     const matched = !isGeo ? fields.find((f) => f.points?.length >= 3 && window.AcrelineStorage.pointInPolygon(pt, f.points)) : null;
     const cap = currentCapture();
     let attachedPhoto = null;
+    let attachedVideo = null;
 
     openModal(isGeo ? 'Drop GPS Observation Pin' : 'Drop Aerial Observation Pin', `
       <div class="form-grid">
@@ -1463,16 +1793,17 @@
         </div>
         <div class="field-group full"><label for="o-notes">Field Notes</label><textarea id="o-notes" class="input" placeholder="What did you spot here?"></textarea></div>
         <div class="field-group full">
-          <label>Ground Photo (Optional — won't cover satellite map)</label>
+          <label>Ground Photo or Video (Optional · videos up to 50 MB)</label>
           <div class="obs-attach-row">
             <button type="button" class="btn btn-ghost btn-sm" id="o-photo-btn">
               <svg class="ic"><use href="#ic-camera"/></svg>
-              <span>Take / Attach Photo</span>
+              <span>Take / Attach Photo or Video</span>
             </button>
             <button type="button" class="btn btn-xs btn-ghost" id="o-photo-clear" hidden>Remove</button>
-            <input type="file" id="o-photo-input" accept="image/*" hidden />
+            <input type="file" id="o-photo-input" accept="image/*,video/*" hidden />
           </div>
-          <img id="o-photo-prev" class="obs-thumb obs-thumb-lg" hidden alt="Pin photo preview" />
+          <div id="o-media-badge" class="badge badge-brand" hidden style="margin-top:6px;"></div>
+          <img id="o-photo-prev" class="obs-thumb obs-thumb-lg" hidden alt="Pin media preview" />
         </div>
       </div>
       <div class="modal-actions">
@@ -1483,27 +1814,59 @@
       const pInput = root.querySelector('#o-photo-input');
       const pPrev = root.querySelector('#o-photo-prev');
       const pClear = root.querySelector('#o-photo-clear');
+      const pBadge = root.querySelector('#o-media-badge');
 
       root.querySelector('#o-photo-btn').addEventListener('click', () => pInput.click());
       pInput.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
-        attachedPhoto = await compressFieldPhoto(file, 1280);
-        pPrev.src = attachedPhoto;
-        pPrev.hidden = false;
-        pClear.hidden = false;
+        if (isVideoFile(file)) {
+          pBadge.hidden = false;
+          pBadge.textContent = 'Processing video…';
+          try {
+            attachedVideo = await processVideoFile(file);
+            attachedPhoto = null;
+            pPrev.src = attachedVideo.thumb || VIDEO_POSTER_SVG;
+            pPrev.hidden = false;
+            pClear.hidden = false;
+            const bits = ['Video'];
+            if (attachedVideo.durationSec) bits.push(formatDuration(attachedVideo.durationSec));
+            if (attachedVideo.sizeBytes) bits.push(formatFileMB(attachedVideo.sizeBytes));
+            pBadge.textContent = bits.join(' · ');
+          } catch (err) {
+            attachedVideo = null;
+            pInput.value = '';
+            pBadge.hidden = true;
+            pPrev.hidden = true;
+            pClear.hidden = true;
+            toast(err.message || 'Could not read video');
+          }
+        } else {
+          attachedVideo = null;
+          attachedPhoto = await compressFieldPhoto(file, 1280);
+          pPrev.src = attachedPhoto;
+          pPrev.hidden = false;
+          pClear.hidden = false;
+          pBadge.hidden = true;
+        }
       });
       pClear.addEventListener('click', () => {
         attachedPhoto = null;
+        attachedVideo = null;
         pInput.value = '';
         pPrev.hidden = true;
         pClear.hidden = true;
+        pBadge.hidden = true;
       });
 
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
       root.querySelector('#m-save').addEventListener('click', async () => {
+        const obsId = uid('obs');
+        if (attachedVideo) {
+          await window.AcrelineStorage.putMediaBlob(obsId, attachedVideo.blob);
+        }
         const obs = {
-          id: uid('obs'),
+          id: obsId,
           farmId: activeFarm().id,
           ownerUserId: activeFarm()?.ownerUserId || null,
           captureId: cap?.id || null,
@@ -1518,7 +1881,11 @@
           lat: isGeo ? pt[0] : null,
           lon: isGeo ? pt[1] : null,
           notes: root.querySelector('#o-notes').value.trim(),
-          photoSrc: attachedPhoto,
+          photoSrc: attachedVideo ? attachedVideo.src : attachedPhoto,
+          photoThumb: attachedVideo ? (attachedVideo.thumb || VIDEO_POSTER_SVG) : null,
+          photoExt: attachedVideo ? attachedVideo.ext : null,
+          photoDurationSec: attachedVideo ? attachedVideo.durationSec : null,
+          photoMediaType: attachedVideo ? 'video' : (attachedPhoto ? 'image' : null),
           photoPath: null,
           updatedAt: new Date().toISOString()
         };
@@ -1529,7 +1896,7 @@
         if (isGeo) $('geo-cancel-btn')?.click();
         else activateTool('pan');
         renderAll();
-        toast(attachedPhoto ? 'Pin & photo saved to map' : 'Observation pin added to map');
+        toast(attachedVideo ? 'Pin & video saved to map' : attachedPhoto ? 'Pin & photo saved to map' : 'Observation pin added to map');
       });
     });
   }
@@ -2342,6 +2709,7 @@
   /* ==================== BOOT ==================== */
   async function init() {
     state.data = await loadState();
+    await rehydrateVideoUrls();
 
     // Ensure valid initial IDs
     const caps = farmCaptures();
@@ -2723,7 +3091,8 @@
       e.currentTarget.classList.toggle('active', next);
       e.currentTarget.setAttribute('aria-pressed', String(next));
       geoMap.setShowDroneOverlay(next);
-      $('geo-drone-bar').hidden = !(next && currentCapture()?.src);
+      const cur = currentCapture();
+      $('geo-drone-bar').hidden = !(next && cur?.src && !isVideoMedia(cur, false));
     });
     $('btn-geo-fields').addEventListener('click', (e) => {
       if (!geoMap) return;

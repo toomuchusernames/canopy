@@ -1,8 +1,9 @@
 /* Offline-first IndexedDB persistence with automatic seed & JSON backup */
 (function () {
   const DB_NAME = 'acreline_db';
-  const DB_VER = 1;
+  const DB_VER = 2;
   const STORE = 'app_state';
+  const BLOB_STORE = 'media_blobs';
   const KEY = 'workspace_v3';
 
   let dbPromise = null;
@@ -20,11 +21,57 @@
         if (!db.objectStoreNames.contains(STORE)) {
           db.createObjectStore(STORE);
         }
+        if (!db.objectStoreNames.contains(BLOB_STORE)) {
+          db.createObjectStore(BLOB_STORE);
+        }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
     return dbPromise;
+  }
+
+  async function putMediaBlob(id, blob) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(BLOB_STORE, 'readwrite');
+      tx.objectStore(BLOB_STORE).put(blob, id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function getMediaBlob(id) {
+    try {
+      const db = await openDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(BLOB_STORE, 'readonly');
+        const req = tx.objectStore(BLOB_STORE).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function deleteMediaBlob(id) {
+    try {
+      const db = await openDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(BLOB_STORE, 'readwrite');
+        tx.objectStore(BLOB_STORE).delete(id);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function isVideoUrl(val) {
+    if (!val || typeof val !== 'string') return false;
+    return val.startsWith('data:video/') || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(val);
   }
 
   function clone(obj) {
@@ -241,6 +288,10 @@
     loadState,
     saveState,
     resetState,
+    putMediaBlob,
+    getMediaBlob,
+    deleteMediaBlob,
+    isVideoUrl,
     exportJSON,
     exportFieldsGeoJSON,
     parseBoundariesFile,

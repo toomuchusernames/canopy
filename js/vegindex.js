@@ -42,6 +42,7 @@
 
   async function analyzeCapture(capture) {
     if (!capture || !capture.src) return null;
+    if (capture.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(capture.storagePath || capture.src)) return null;
     const cacheKey = `${capture.id}|${capture.src.slice(0, 80)}`;
     if (analysisCache.has(cacheKey)) return analysisCache.get(cacheKey);
 

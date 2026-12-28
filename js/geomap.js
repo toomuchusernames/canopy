@@ -249,6 +249,7 @@
       }
       const cap = this.currentState.primaryCapture;
       if (!this.showDroneOverlay || !cap || !cap.src) return;
+      if (cap.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(cap.storagePath || cap.src)) return;
       const bounds = computeOverlayBounds(cap, this.currentState.farm);
       this.droneOverlay = L.imageOverlay(cap.src, bounds, {
         opacity: this.droneOpacity,
