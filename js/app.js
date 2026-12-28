@@ -1741,14 +1741,24 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Changes save offline first, then sync across your devices.</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn btn-primary btn-sm" id="sb-sync-now">Sync Now</button>
+              ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
+              <button class="btn ${isPhotographer() ? 'btn-ghost' : 'btn-primary'} btn-sm" id="sb-sync-now">Sync Now</button>
               <button class="btn btn-ghost btn-sm" id="sb-plans-btn">Plans</button>
               <button class="btn btn-ghost btn-sm" id="sb-signout">Sign Out</button>
             </div>
           </div>
+          ${!isPhotographer() ? `
+            <div style="margin-top:9px;padding:8px 10px;border-radius:8px;background:var(--ochre-soft);font-size:11.5px;color:var(--ink);">
+              Want <strong>Studio</strong> mode on this account? Run this in Supabase SQL Editor, then tap <strong>Sync Now</strong>:
+              <div style="margin-top:5px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <code style="font-size:10.5px;word-break:break-all;">update public.profiles set role = 'photographer' where lower(email) = lower('${escapeHTML(sess.user.email)}');</code>
+                <button class="btn btn-xs btn-primary" id="sb-copy-role-sql">Copy</button>
+              </div>
+            </div>
+          ` : ''}
         </div>
       ` : `
         <div class="insp-card">
@@ -1837,6 +1847,12 @@
       root.querySelector('#sb-sync-now')?.addEventListener('click', async () => {
         await runCloudSync(true);
         openCloudModal();
+      });
+      root.querySelector('#sb-open-studio')?.addEventListener('click', () => { closeModal(); openStudioModal(); });
+      root.querySelector('#sb-copy-role-sql')?.addEventListener('click', async () => {
+        const sql = `update public.profiles set role = 'photographer' where lower(email) = lower('${sess.user.email}');`;
+        try { await navigator.clipboard.writeText(sql); toast('Copied role SQL — paste into SQL Editor & tap Run'); }
+        catch { toast('Long-press the SQL line above to copy'); }
       });
       root.querySelector('#sb-plans-btn')?.addEventListener('click', () => openPricingModal());
       root.querySelector('#sb-signout')?.addEventListener('click', async () => {

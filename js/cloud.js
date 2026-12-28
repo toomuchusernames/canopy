@@ -302,10 +302,20 @@
         method: 'GET',
         headers: headers({}, true)
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        const msg = await res.text().catch(() => String(res.status));
+        window.__canopyProfileError = `HTTP ${res.status}: ${msg.slice(0, 140)}`;
+        return null;
+      }
+      window.__canopyProfileError = null;
       const rows = await res.json();
-      return rows?.[0] || null;
-    } catch {
+      if (!rows?.length) {
+        window.__canopyProfileError = 'No row found in profiles table for your user yet.';
+        return null;
+      }
+      return rows[0];
+    } catch (e) {
+      window.__canopyProfileError = e.message || 'Network error reading profile';
       return null;
     }
   }
