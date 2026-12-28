@@ -294,18 +294,56 @@
     return { id: r.id, farmId: r.farm_id, fieldId: r.field_id, title: r.title, category: r.category, due: r.due, priority: r.priority, done: Boolean(r.done), notes: r.notes || '', updatedAt: r.updated_at };
   }
 
-  /* Full bidirectional offline-first sync (excludes built-in demo farm unless explicitly edited/converted) */
+  async function fetchMyProfile() {
+    const sess = getSession();
+    if (!sess?.user?.id || !isConfigured()) return null;
+    try {
+      const res = await apiFetch(`/rest/v1/profiles?user_id=eq.${encodeURIComponent(sess.user.id)}&select=*&limit=1`, {
+        method: 'GET',
+        headers: headers({}, true)
+      });
+      if (!res.ok) return null;
+      const rows = await res.json();
+      return rows?.[0] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchClients() {
+    const sess = getSession();
+    if (!sess?.user?.id || !isConfigured()) return [];
+    try {
+      const res = await apiFetch('/rest/v1/profiles?select=user_id,email,full_name,role,created_at&order=email.asc', {
+        method: 'GET',
+        headers: headers({}, true)
+      });
+      if (!res.ok) return [];
+      return await res.json();
+    } catch {
+      return [];
+    }
+  }
+
+  /* Full bidirectional offline-first sync (excludes built-in demo farm; preserves client ownerUserId in Photographer mode) */
   async function syncAll(localState) {
     const sess = getSession();
     if (!sess?.user?.id) throw new Error('Sign in required to sync.');
     const uid = sess.user.id;
     const demoFarmIds = new Set((localState.farms || []).filter((f) => f.isDemo).map((f) => f.id));
 
-    // 1. Upload any new local drone photos for non-demo farms
+    const farmOwnerById = new Map();
+    for (const f of (localState.farms || [])) {
+      if (!f.isDemo) farmOwnerById.set(f.id, f.ownerUserId || uid);
+    }
+
+    // 1. Upload any new local drone photos into the farm OWNER's private folder
     for (const c of (localState.captures || [])) {
       if (demoFarmIds.has(c.farmId)) continue;
       if (c.src && c.src.startsWith('data:image/') && !c.storagePath) {
-        try { await uploadCaptureImage(c, uid); } catch (e) { console.warn('Photo sync skipped:', e); }
+        const ownerId = c.ownerUserId || farmOwnerById.get(c.farmId) || uid;
+        c.ownerUserId = ownerId;
+        try { await uploadCaptureImage(c, ownerId); } catch (e) { console.warn('Photo sync skipped:', e); }
       }
     }
 
@@ -317,7 +355,11 @@
       });
 
       if (localItems.length) {
-        const rows = localItems.map((it) => def.toRow(it, uid));
+        const rows = localItems.map((it) => {
+          const ownerId = it.ownerUserId || farmOwnerById.get(it.farmId) || uid;
+          it.ownerUserId = ownerId;
+          return def.toRow(it, ownerId);
+        });
         const res = await apiFetch(`/rest/v1/${def.table}?on_conflict=user_id,id`, {
           method: 'POST',
           headers: headers({ Prefer: 'resolution=merge-duplicates,return=minimal' }, true),
@@ -325,6 +367,9 @@
         });
         if (!res.ok) {
           const msg = await res.text().catch(() => '');
+          if (res.status === 404) {
+            throw new Error(`Error 404: Table "${def.table}" was not found in Supabase. Open Supabase → SQL Editor and run schema.sql.`);
+          }
           throw new Error(`Sync push failed for ${def.table}: ${msg || res.status}`);
         }
       }
@@ -333,7 +378,13 @@
         method: 'GET',
         headers: headers({}, true)
       });
-      if (!pullRes.ok) throw new Error(`Sync pull failed for ${def.table} (${pullRes.status})`);
+      if (!pullRes.ok) {
+        const msg = await pullRes.text().catch(() => '');
+        if (pullRes.status === 404) {
+          throw new Error(`Error 404: Table "${def.table}" was not found in Supabase.`);
+        }
+        throw new Error(`Sync pull failed for ${def.table} (${pullRes.status}): ${msg}`);
+      }
       const remoteRows = await pullRes.json();
 
       // Merge into localState keeping demo items intact
@@ -344,6 +395,8 @@
           continue;
         }
         const incoming = def.fromRow(r);
+        incoming.ownerUserId = r.user_id;
+        if (def.key === 'farms') farmOwnerById.set(incoming.id, r.user_id);
         const existing = byId.get(incoming.id);
         if (!existing) {
           if (def.key === 'captures' && incoming.storagePath) {
@@ -352,6 +405,7 @@
           }
           byId.set(incoming.id, incoming);
         } else {
+          existing.ownerUserId = existing.ownerUserId || r.user_id;
           const locTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
           const remTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
           if (remTs > locTs) {
@@ -377,6 +431,8 @@
     signUp,
     signIn,
     signOut,
+    fetchMyProfile,
+    fetchClients,
     syncAll,
     signedCaptureUrl
   };

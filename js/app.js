@@ -132,6 +132,29 @@
     txt.textContent = label;
   }
 
+  function isPhotographer() {
+    return state.profile?.role === 'photographer';
+  }
+
+  async function refreshProfileAndClients() {
+    const cloud = window.AcrelineCloud;
+    if (!cloud?.isConfigured() || !cloud?.getSession()?.user) {
+      state.profile = null;
+      state.clients = [];
+      const sb = $('btn-studio');
+      if (sb) sb.hidden = true;
+      return;
+    }
+    state.profile = await cloud.fetchMyProfile();
+    if (isPhotographer()) {
+      state.clients = await cloud.fetchClients();
+    } else {
+      state.clients = [];
+    }
+    const sb = $('btn-studio');
+    if (sb) sb.hidden = !isPhotographer();
+  }
+
   async function refreshSubscription() {
     if (!window.CanopyBilling) return null;
     state.sub = await window.CanopyBilling.fetchSubscription();
@@ -146,7 +169,7 @@
     if (!banner || !text || !btn) return;
     const sub = state.sub;
     const signedIn = Boolean(window.AcrelineCloud?.getSession()?.user);
-    if (!signedIn || !sub || sub.isOwner || sub.isActive) {
+    if (!signedIn || isPhotographer() || !sub || sub.isOwner || sub.isActive) {
       banner.hidden = true;
       banner.classList.remove('expired');
       return;
@@ -176,6 +199,7 @@
     }
     updateSyncBadge('syncing', 'Syncing…');
     try {
+      await refreshProfileAndClients();
       await refreshSubscription();
       await window.AcrelineCloud.syncAll(state.data);
       await saveState(state.data);
@@ -287,8 +311,17 @@
   function renderTopbar() {
     const sel = $('farm-select');
     const farms = state.data.farms;
-    sel.innerHTML = farms.map((f) => `<option value="${escapeHTML(f.id)}" ${f.id === state.data.activeFarmId ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('') +
-      `<option value="__new__">+ New Farm…</option>`;
+    const myUid = window.AcrelineCloud?.getSession()?.user?.id;
+    const clientEmail = (uid) => {
+      const c = (state.clients || []).find((x) => x.user_id === uid);
+      return c?.email ? c.email.split('@')[0] : '';
+    };
+    sel.innerHTML = farms.map((f) => {
+      const tag = (isPhotographer() && f.ownerUserId && f.ownerUserId !== myUid && clientEmail(f.ownerUserId))
+        ? ` · ${clientEmail(f.ownerUserId)}`
+        : '';
+      return `<option value="${escapeHTML(f.id)}" ${f.id === state.data.activeFarmId ? 'selected' : ''}>${escapeHTML(f.name + tag)}</option>`;
+    }).join('') + `<option value="__new__">+ New Farm…</option>`;
 
     const farm = activeFarm();
     const caps = farmCaptures();
@@ -1158,6 +1191,7 @@
             notes: noteJoined,
             lat: it.exif?.lat ?? activeFarm().centerLat ?? null,
             lon: it.exif?.lon ?? activeFarm().centerLon ?? null,
+            ownerUserId: activeFarm()?.ownerUserId || null,
             offsetX: 0, offsetY: 0, scale: 1, rotation: 0,
             updatedAt: new Date().toISOString()
           };
@@ -1538,23 +1572,32 @@
     });
   }
 
-  function openNewFarmModal() {
+  function openNewFarmModal(targetOwnerUserId) {
     const sub = state.sub;
     const realFarmCount = state.data.farms.filter((f) => !f.isDemo).length;
-    if (sub && sub.isLocked) {
+    if (!isPhotographer() && sub && sub.isLocked) {
       openPricingModal('Your 14-day free trial ended — choose a plan to add new farms.');
       return;
     }
-    if (sub && sub.isActive && !sub.isOwner && sub.plan === 'basic' && realFarmCount >= 1) {
+    if (!isPhotographer() && sub && sub.isActive && !sub.isOwner && sub.plan === 'basic' && realFarmCount >= 1) {
       openPricingModal('Basic ($10/mo) includes 1 farm. Upgrade to Pro Unlimited ($30/mo) to manage unlimited farms.');
       return;
     }
 
     let chosenLat = null;
     let chosenLon = null;
+    const myUid = window.AcrelineCloud?.getSession()?.user?.id || '';
+    const clientSelectHtml = isPhotographer() && state.clients.length ? `
+        <div class="field-group full">
+          <label for="nf-owner">Assign to Client Portal</label>
+          <select id="nf-owner" class="input">
+            ${state.clients.map((c) => `<option value="${escapeHTML(c.user_id)}" ${(targetOwnerUserId || myUid) === c.user_id ? 'selected' : ''}>${escapeHTML(c.full_name ? `${c.full_name} (${c.email})` : c.email)}${c.user_id === myUid ? ' — You' : ''}</option>`).join('')}
+          </select>
+        </div>` : '';
 
-    openModal('Add Your Real Farm', `
+    openModal(isPhotographer() ? 'Create Farm for Client' : 'Add Your Real Farm', `
       <div class="form-grid">
+        ${clientSelectHtml}
         <div class="field-group full"><label for="nf-name">Farm Name</label><input id="nf-name" class="input" placeholder="e.g. Ridgeview Acres" /></div>
         <div class="field-group full">
           <label for="nf-search">Find Your Farm on Satellite Map</label>
@@ -1630,8 +1673,10 @@
         const totalSqM = ac * 4046.856;
         const wM = Math.round(Math.sqrt(totalSqM * (16 / 9)));
         const hM = Math.round(wM * (9 / 16));
+        const ownerUserId = root.querySelector('#nf-owner')?.value || targetOwnerUserId || myUid || null;
         const farm = {
           id: uid('farm'),
+          ownerUserId,
           name: root.querySelector('#nf-name').value.trim() || 'My Farm',
           location: locEl.value.trim(),
           coords: `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}`,
@@ -1722,9 +1767,10 @@
 
       <details class="insp-card" ${needsSql || !configured ? 'open' : ''}>
         <summary style="cursor:pointer;font-weight:700;font-size:12.5px;color:var(--ink-2);">One-Time Database Setup (SQL Tables)</summary>
-        <p class="insp-sub" style="margin:8px 0;">If sync shows <b>Error 404</b>, tap <b>Copy SQL Setup</b>, open your SQL Editor, paste, and click <b>Run</b> once.</p>
+        <p class="insp-sub" style="margin:8px 0;">Use these 1-tap buttons to copy setup SQL for your Supabase SQL Editor.</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-xs btn-primary" id="sb-copy-sql">Copy SQL Setup</button>
+          <button class="btn btn-xs btn-primary" id="sb-copy-sql">Copy Base SQL</button>
+          <button class="btn btn-xs btn-ghost" id="sb-copy-photo-sql">Copy Photographer SQL</button>
           <a class="btn btn-xs btn-ghost" href="${escapeHTML(sqlEditorUrl)}" target="_blank" rel="noopener" style="text-decoration:none;">Open My SQL Editor</a>
         </div>
         <p class="insp-sub" id="sb-sql-msg" style="margin:6px 0 0;font-size:11.5px;"></p>
@@ -1763,6 +1809,22 @@
         }
       });
 
+      root.querySelector('#sb-copy-photo-sql').addEventListener('click', async () => {
+        const msg = root.querySelector('#sb-sql-msg');
+        try {
+          const res = await fetch('./supabase/photographer_schema.sql');
+          const sql = await res.text();
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(sql);
+            msg.textContent = 'Photographer SQL copied! Paste into SQL Editor → Run.';
+          } else {
+            msg.innerHTML = `<textarea class="input mono" style="margin-top:6px;height:120px;font-size:11px;">${escapeHTML(sql)}</textarea>`;
+          }
+        } catch {
+          msg.textContent = 'Open supabase/photographer_schema.sql in GitHub to copy it.';
+        }
+      });
+
       root.querySelector('#sb-save-cfg').addEventListener('click', () => {
         const u = root.querySelector('#sb-url').value;
         const k = root.querySelector('#sb-key').value;
@@ -1781,6 +1843,10 @@
         await cloud.signOut();
         state.lastSyncError = null;
         state.sub = null;
+        state.profile = null;
+        state.clients = [];
+        const sb = $('btn-studio');
+        if (sb) sb.hidden = true;
         renderTrialBanner();
         updateSyncBadge('local', 'Local');
         toast('Signed out — local offline data kept safely');
@@ -1885,6 +1951,105 @@
           msg.textContent = err.message || 'Could not open billing portal.';
         }
       });
+    });
+  }
+
+  function openStudioModal() {
+    const clients = state.clients || [];
+    const farms = state.data.farms.filter((f) => !f.isDemo);
+    const myUid = window.AcrelineCloud?.getSession()?.user?.id || '';
+    const appUrl = 'https://toomuchusernames.github.io/canopy/';
+
+    openModal('Photographer Studio — Client Portals', `
+      <p class="insp-sub" style="margin:0;">You're signed in as a <strong>Photographer</strong>. Pick any client's farm to upload fresh drone flights straight into their private Canopy portal.</p>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" id="st-new-farm">+ New Client Farm</button>
+        <button class="btn btn-ghost btn-sm" id="st-copy-invite">Copy Client Invite Text</button>
+        <button class="btn btn-ghost btn-sm" id="st-refresh">Refresh Clients</button>
+      </div>
+      <p class="insp-sub" id="st-msg" style="margin:0;font-size:11.5px;"></p>
+
+      <div class="section-label" style="margin:4px 0 0;">Clients (${clients.length})</div>
+      <div class="field-list-compact">
+        ${clients.length ? clients.map((c) => {
+          const clientFarms = farms.filter((f) => f.ownerUserId === c.user_id);
+          const flightCount = state.data.captures.filter((cap) => clientFarms.some((f) => f.id === cap.farmId)).length;
+          return `
+            <div class="insp-card" style="padding:11px;">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <div style="min-width:0;">
+                  <div style="font-weight:700;font-size:13.5px;">${escapeHTML(c.full_name || c.email)}${c.user_id === myUid ? ' <span class="badge badge-brand">You</span>' : ''}</div>
+                  <div class="insp-sub" style="margin:1px 0 0;">${escapeHTML(c.email)} · ${clientFarms.length} ${clientFarms.length === 1 ? 'farm' : 'farms'} · ${flightCount} flights</div>
+                </div>
+                <button class="btn btn-xs btn-ghost st-add-for" data-uid="${escapeHTML(c.user_id)}">+ Farm</button>
+              </div>
+              ${clientFarms.length ? `
+                <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+                  ${clientFarms.map((f) => `
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;background:var(--surface);border:1px solid var(--border);">
+                      <span style="font-weight:600;font-size:12.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHTML(f.name)}</span>
+                      <div style="display:flex;gap:5px;flex-shrink:0;">
+                        <button class="btn btn-xs btn-ghost st-open-farm" data-fid="${escapeHTML(f.id)}">Open</button>
+                        <button class="btn btn-xs btn-primary st-upload-farm" data-fid="${escapeHTML(f.id)}">Upload Flight</button>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : `<div class="insp-sub" style="margin-top:6px;">No farm created yet — tap <b>+ Farm</b> to map their land.</div>`}
+            </div>
+          `;
+        }).join('') : `<div class="insp-card"><p class="insp-sub" style="margin:0;">No client accounts yet. Send them the invite text so they create a free login on their iPhone or computer!</p></div>`}
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="m-cancel">Close</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#st-new-farm').addEventListener('click', () => { closeModal(); openNewFarmModal(); });
+      root.querySelector('#st-refresh').addEventListener('click', async () => {
+        root.querySelector('#st-msg').textContent = 'Refreshing client list & farms…';
+        await runCloudSync(false);
+        openStudioModal();
+      });
+      root.querySelector('#st-copy-invite').addEventListener('click', async () => {
+        const msgText = `Your farm's aerial portal is ready on Canopy!\n\nOpen this link on your iPhone, Android, or computer:\n${appUrl}\n\n1. Tap the Cloud button (top-right)\n2. Create your free login with your email & password\n3. Reply when you're in and I'll upload your drone imagery straight to your map!`;
+        const out = root.querySelector('#st-msg');
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(msgText);
+            out.textContent = 'Invite text copied — ready to paste into iMessage / SMS / email!';
+          } else {
+            out.innerHTML = `<textarea class="input" style="margin-top:6px;height:110px;">${escapeHTML(msgText)}</textarea>`;
+          }
+        } catch {
+          out.innerHTML = `<textarea class="input" style="margin-top:6px;height:110px;">${escapeHTML(msgText)}</textarea>`;
+        }
+      });
+      root.querySelectorAll('.st-add-for').forEach((b) => b.addEventListener('click', () => {
+        closeModal();
+        openNewFarmModal(b.dataset.uid);
+      }));
+      root.querySelectorAll('.st-open-farm').forEach((b) => b.addEventListener('click', async () => {
+        state.data.activeFarmId = b.dataset.fid;
+        state.selectedFieldId = farmFields()[0]?.id || null;
+        await persist();
+        closeModal();
+        setView('map');
+        renderAll();
+        if (isGeoMode() && geoMap) geoMap.fit();
+        else map.fit(true);
+      }));
+      root.querySelectorAll('.st-upload-farm').forEach((b) => b.addEventListener('click', async () => {
+        state.data.activeFarmId = b.dataset.fid;
+        state.selectedFieldId = farmFields()[0]?.id || null;
+        await persist();
+        closeModal();
+        setView('map');
+        renderAll();
+        openUploadModal();
+      }));
     });
   }
 
@@ -2258,6 +2423,7 @@
     $('btn-play').addEventListener('click', () => state.playing ? stopTimelapse() : startTimelapse());
 
     // Header & view buttons
+    $('btn-studio').addEventListener('click', openStudioModal);
     $('btn-cloud-sync').addEventListener('click', openCloudModal);
     $('btn-trial-upgrade').addEventListener('click', () => openPricingModal());
     $('btn-import-capture').addEventListener('click', () => openUploadModal());
