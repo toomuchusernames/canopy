@@ -1,4 +1,4 @@
-const CACHE_NAME = 'canopy-v3';
+const CACHE_NAME = 'canopy-v4';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const CORE_ASSETS = [
   './js/data.js',
   './js/storage.js',
   './js/cloud.js',
+  './js/billing.js',
   './js/exif.js',
   './js/vegindex.js',
   './js/map.js',

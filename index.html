@@ -154,6 +154,12 @@
         </div>
       </header>
 
+      <!-- Subtle Trial / Subscription Status Banner (shown when signed in on trial or expired) -->
+      <div class="trial-banner" id="trial-banner" hidden>
+        <span id="trial-banner-text">14 days left in your free trial</span>
+        <button class="btn btn-xs btn-primary" id="btn-trial-upgrade">View Plans</button>
+      </div>
+
       <!-- VIEW: AERIAL MAP (primary view) -->
       <main class="view active" id="view-map" aria-label="Interactive aerial farm map">
         <div class="map-layout" id="map-layout">
@@ -572,6 +578,7 @@
   <script src="./js/data.js"></script>
   <script src="./js/storage.js"></script>
   <script src="./js/cloud.js"></script>
+  <script src="./js/billing.js"></script>
   <script src="./js/exif.js"></script>
   <script src="./js/vegindex.js"></script>
   <script src="./js/map.js"></script>

@@ -132,6 +132,39 @@
     txt.textContent = label;
   }
 
+  async function refreshSubscription() {
+    if (!window.CanopyBilling) return null;
+    state.sub = await window.CanopyBilling.fetchSubscription();
+    renderTrialBanner();
+    return state.sub;
+  }
+
+  function renderTrialBanner() {
+    const banner = $('trial-banner');
+    const text = $('trial-banner-text');
+    const btn = $('btn-trial-upgrade');
+    if (!banner || !text || !btn) return;
+    const sub = state.sub;
+    const signedIn = Boolean(window.AcrelineCloud?.getSession()?.user);
+    if (!signedIn || !sub || sub.isOwner || sub.isActive) {
+      banner.hidden = true;
+      banner.classList.remove('expired');
+      return;
+    }
+    banner.hidden = false;
+    if (sub.isLocked) {
+      banner.classList.add('expired');
+      text.textContent = 'Your 14-day free trial ended — subscribe to keep syncing & adding farms.';
+      btn.textContent = 'Choose Plan';
+    } else if (sub.isTrial) {
+      banner.classList.remove('expired');
+      text.textContent = `${sub.daysLeft} ${sub.daysLeft === 1 ? 'day' : 'days'} left in your free trial · No card required`;
+      btn.textContent = 'View Plans';
+    } else {
+      banner.hidden = true;
+    }
+  }
+
   async function runCloudSync(manual = false) {
     if (!window.AcrelineCloud?.isConfigured() || !window.AcrelineCloud?.getSession()) {
       updateSyncBadge('local', 'Local');
@@ -143,6 +176,7 @@
     }
     updateSyncBadge('syncing', 'Syncing…');
     try {
+      await refreshSubscription();
       await window.AcrelineCloud.syncAll(state.data);
       await saveState(state.data);
       state.lastSyncError = null;
@@ -1505,6 +1539,17 @@
   }
 
   function openNewFarmModal() {
+    const sub = state.sub;
+    const realFarmCount = state.data.farms.filter((f) => !f.isDemo).length;
+    if (sub && sub.isLocked) {
+      openPricingModal('Your 14-day free trial ended — choose a plan to add new farms.');
+      return;
+    }
+    if (sub && sub.isActive && !sub.isOwner && sub.plan === 'basic' && realFarmCount >= 1) {
+      openPricingModal('Basic ($10/mo) includes 1 farm. Upgrade to Pro Unlimited ($30/mo) to manage unlimited farms.');
+      return;
+    }
+
     let chosenLat = null;
     let chosenLon = null;
 
@@ -1653,8 +1698,9 @@
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
               <div class="insp-sub">Changes save offline first, then sync across your devices.</div>
             </div>
-            <div style="display:flex;gap:6px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm" id="sb-sync-now">Sync Now</button>
+              <button class="btn btn-ghost btn-sm" id="sb-plans-btn">Plans</button>
               <button class="btn btn-ghost btn-sm" id="sb-signout">Sign Out</button>
             </div>
           </div>
@@ -1730,9 +1776,12 @@
         await runCloudSync(true);
         openCloudModal();
       });
+      root.querySelector('#sb-plans-btn')?.addEventListener('click', () => openPricingModal());
       root.querySelector('#sb-signout')?.addEventListener('click', async () => {
         await cloud.signOut();
         state.lastSyncError = null;
+        state.sub = null;
+        renderTrialBanner();
         updateSyncBadge('local', 'Local');
         toast('Signed out — local offline data kept safely');
         openCloudModal();
@@ -1763,6 +1812,79 @@
 
       root.querySelector('#sb-signin')?.addEventListener('click', () => doAuth('in'));
       root.querySelector('#sb-signup')?.addEventListener('click', () => doAuth('up'));
+    });
+  }
+
+  function openPricingModal(reason) {
+    const billing = window.CanopyBilling;
+    const sub = state.sub || billing?.summarize(null);
+    const signedIn = Boolean(window.AcrelineCloud?.getSession()?.user);
+    const basic = billing.PLANS.basic;
+    const pro = billing.PLANS.pro;
+
+    openModal('Canopy Plans & Billing', `
+      ${reason ? `<div style="padding:9px 12px;border-radius:10px;background:var(--ochre-soft);color:var(--ink);font-size:12.5px;"><strong>${escapeHTML(reason)}</strong></div>` : ''}
+      <p class="insp-sub" style="margin:0;">Every new farm account starts with a <strong>14-day free trial — no credit card required</strong>. Your farm data is never deleted if a trial ends; subscribe anytime to keep syncing across iPhone, Android, and desktop.</p>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 11px;border-radius:10px;background:var(--surface-muted);border:1px solid var(--border);font-size:12.5px;">
+        <span>Current status: <strong>${escapeHTML(signedIn ? sub.planLabel : 'Not signed in (Demo Free)')}</strong></span>
+        ${sub.isActive && !sub.isOwner ? `<button class="btn btn-xs btn-ghost" id="bill-portal-btn">Manage / Cancel Billing</button>` : ''}
+      </div>
+
+      <div class="pricing-grid">
+        <div class="plan-card">
+          <div class="plan-head">
+            <span class="plan-name">${escapeHTML(basic.name)}</span>
+            <span class="plan-price">${escapeHTML(basic.price)}<small>${escapeHTML(basic.period)}</small></span>
+          </div>
+          <ul class="plan-features">${basic.features.map((f) => `<li>${escapeHTML(f)}</li>`).join('')}</ul>
+          <button class="btn ${sub.plan === 'basic' && sub.isActive ? 'btn-ghost' : 'btn-primary'}" id="bill-choose-basic">
+            ${sub.plan === 'basic' && sub.isActive ? 'Current Plan' : 'Choose Basic — $10/mo'}
+          </button>
+        </div>
+
+        <div class="plan-card featured">
+          <div class="plan-head">
+            <span class="plan-name">${escapeHTML(pro.name)}</span>
+            <span class="plan-price">${escapeHTML(pro.price)}<small>${escapeHTML(pro.period)}</small></span>
+          </div>
+          <ul class="plan-features">${pro.features.map((f) => `<li>${escapeHTML(f)}</li>`).join('')}</ul>
+          <button class="btn ${sub.plan === 'pro' && sub.isActive ? 'btn-ghost' : 'btn-primary'}" id="bill-choose-pro">
+            ${sub.plan === 'pro' && sub.isActive ? 'Current Plan' : 'Choose Pro — $30/mo'}
+          </button>
+        </div>
+      </div>
+
+      <p class="insp-sub" id="bill-msg" style="margin:0;font-size:12px;"></p>
+      <div class="modal-actions">
+        ${!signedIn ? `<button class="btn btn-primary" id="bill-start-trial">Start 14-Day Free Trial</button>` : ''}
+        <button class="btn btn-ghost" id="m-cancel">Close</button>
+      </div>
+    `, (root) => {
+      const msg = root.querySelector('#bill-msg');
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#bill-start-trial')?.addEventListener('click', openCloudModal);
+
+      const handlePlan = async (plan) => {
+        if (!signedIn) { openCloudModal(); return; }
+        msg.textContent = 'Opening secure Stripe checkout…';
+        try {
+          await billing.startCheckout(plan);
+        } catch (err) {
+          msg.textContent = err.message || 'Could not start checkout.';
+        }
+      };
+
+      root.querySelector('#bill-choose-basic').addEventListener('click', () => handlePlan('basic'));
+      root.querySelector('#bill-choose-pro').addEventListener('click', () => handlePlan('pro'));
+      root.querySelector('#bill-portal-btn')?.addEventListener('click', async () => {
+        msg.textContent = 'Opening billing portal…';
+        try {
+          await billing.openPortal();
+        } catch (err) {
+          msg.textContent = err.message || 'Could not open billing portal.';
+        }
+      });
     });
   }
 
@@ -1992,6 +2114,17 @@
       setTimeout(openWelcomeModal, 220);
     }
 
+    // Handle return from Stripe Checkout
+    const qp = new URLSearchParams(location.search);
+    if (qp.get('billing') === 'success') {
+      toast('Subscription activated — thank you for choosing Canopy!');
+      history.replaceState({}, '', location.pathname);
+      refreshSubscription();
+    } else if (qp.get('billing') === 'canceled') {
+      toast('Checkout canceled — your free trial is unchanged');
+      history.replaceState({}, '', location.pathname);
+    }
+
     // PWA install prompt
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
@@ -2126,6 +2259,7 @@
 
     // Header & view buttons
     $('btn-cloud-sync').addEventListener('click', openCloudModal);
+    $('btn-trial-upgrade').addEventListener('click', () => openPricingModal());
     $('btn-import-capture').addEventListener('click', () => openUploadModal());
     $('open-upload-rail').addEventListener('click', () => openUploadModal());
     $('timeline-add-photo').addEventListener('click', () => openUploadModal());
