@@ -217,5 +217,9 @@ create policy "drone_imagery_owner_delete"
   on storage.objects for delete to authenticated
   using (bucket_id = 'drone-imagery' and (storage.foldername(name))[1] = auth.uid()::text);
 
+-- Explicit table permissions required on newer Supabase projects (prevents error 42501)
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.farms, public.captures, public.fields, public.livestock, public.livestock_logs, public.observations, public.crop_logs, public.tasks to authenticated;
+
 -- Immediately refresh Supabase API schema cache so Canopy can sync right away
 notify pgrst, 'reload schema';
