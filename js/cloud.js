@@ -65,7 +65,7 @@
     };
     if (useAuth && sess?.access_token) {
       h.Authorization = `Bearer ${sess.access_token}`;
-    } else if (!h.Authorization) {
+    } else if (!h.Authorization && cfg.anonKey && cfg.anonKey.startsWith('eyJ')) {
       h.Authorization = `Bearer ${cfg.anonKey}`;
     }
     return h;

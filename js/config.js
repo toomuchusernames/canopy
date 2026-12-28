@@ -1,8 +1,8 @@
-/* Optional default Supabase project configuration for hosted deploys.
- * Leave blank to configure directly inside the app's Cloud Sync dialog.
- * Safe for public client-side code: use ONLY the Project URL and Publishable/Anon key (never service_role!).
+/* Pre-configured public Supabase client connection for Canopy.
+ * Uses ONLY the public Project URL and Publishable client key (safe for public web apps; protected by RLS).
+ * Never put a secret or service_role key in this file.
  */
 window.ACRELINE_CONFIG = {
-  supabaseUrl: '',
-  supabaseAnonKey: ''
+  supabaseUrl: 'https://kbufhzhicvztkoplzzif.supabase.co',
+  supabaseAnonKey: 'sb_publishable_HNKWgSFYCay-Uy1vqDamXQ_ftEpKJ3U'
 };

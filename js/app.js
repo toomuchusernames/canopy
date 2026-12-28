@@ -1626,10 +1626,12 @@
     const cloud = window.AcrelineCloud;
     const cfg = cloud.getConfig();
     const sess = cloud.getSession();
+    const configured = cloud.isConfigured();
+    const projMatch = (cfg.url || '').match(/^https?:\/\/([a-z0-9-]+)\.supabase\.co/i);
+    const sqlEditorUrl = projMatch ? `https://supabase.com/dashboard/project/${projMatch[1]}/sql/new` : 'https://supabase.com/dashboard';
+    const needsSql = state.lastSyncError && /404|table/i.test(state.lastSyncError);
 
-    openModal('Cloud Sync & Account (Supabase)', `
-      <p class="insp-sub" style="margin:0;">Follow these 3 quick steps once to sync your farms, fields, records, and drone photos across iPhone, Android, and desktop.</p>
-
+    openModal('Cloud Sync & Account', `
       ${state.lastSyncError ? `
         <div style="padding:10px 12px;border-radius:10px;background:var(--urgent-soft);border:1px solid rgba(180,63,50,0.28);color:var(--urgent);font-size:12.5px;line-height:1.4;">
           <strong>Sync issue:</strong> ${escapeHTML(state.lastSyncError)}
@@ -1638,36 +1640,18 @@
         <div style="padding:9px 12px;border-radius:10px;background:var(--healthy-soft);border:1px solid rgba(40,117,73,0.25);color:var(--healthy);font-size:12.5px;">
           <strong>Synced cleanly</strong> at ${escapeHTML(state.lastSyncTime)}
         </div>
+      ` : configured ? `
+        <div style="padding:9px 12px;border-radius:10px;background:var(--healthy-soft);border:1px solid rgba(40,117,73,0.25);color:var(--healthy);font-size:12.5px;">
+          <strong>Connected to Canopy Cloud</strong> — just sign in on each device to sync.
+        </div>
       ` : ''}
-
-      <div class="insp-card">
-        <div class="section-label" style="margin-bottom:6px;">Step 1 — Create Tables in Supabase (One Time)</div>
-        <p class="insp-sub" style="margin:0 0 8px;">In Supabase, open <b>SQL Editor → New Query</b>, paste this setup script, and click <b>Run</b>. (Fixes <b>Error 404</b>!)</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-xs btn-primary" id="sb-copy-sql">Copy SQL Setup</button>
-          <a class="btn btn-xs btn-ghost" href="https://supabase.com/dashboard" target="_blank" rel="noopener" style="text-decoration:none;">Open Supabase</a>
-        </div>
-        <p class="insp-sub" id="sb-sql-msg" style="margin:6px 0 0;font-size:11.5px;"></p>
-      </div>
-
-      <div class="insp-card">
-        <div class="section-label" style="margin-bottom:8px;">Step 2 — Connect Your Project</div>
-        <div class="form-grid">
-          <div class="field-group full"><label for="sb-url">Project URL (from Project Settings → API)</label><input id="sb-url" class="input mono" value="${escapeHTML(cfg.url)}" placeholder="https://xxxx.supabase.co" /></div>
-          <div class="field-group full"><label for="sb-key">Publishable / Anon Key</label><input id="sb-key" class="input mono" value="${escapeHTML(cfg.anonKey)}" placeholder="sb_publishable_... or eyJ..." /></div>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap;">
-          <span class="insp-sub" style="margin:0;font-size:11px;">Dashboard URLs are converted automatically.</span>
-          <button class="btn btn-xs btn-primary" id="sb-save-cfg">Save Connection</button>
-        </div>
-      </div>
 
       ${sess?.user ? `
         <div class="insp-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Step 3 ready — changes save offline first, then sync across devices.</div>
+              <div class="insp-sub">Changes save offline first, then sync across your devices.</div>
             </div>
             <div style="display:flex;gap:6px;">
               <button class="btn btn-primary btn-sm" id="sb-sync-now">Sync Now</button>
@@ -1677,7 +1661,7 @@
         </div>
       ` : `
         <div class="insp-card">
-          <div class="section-label" style="margin-bottom:8px;">Step 3 — Sign In / Create Account</div>
+          <div class="section-label" style="margin-bottom:8px;">Sign In / Create Account</div>
           <div class="form-grid">
             <div class="field-group"><label for="sb-email">Email</label><input id="sb-email" type="email" class="input" placeholder="you@farm.com" /></div>
             <div class="field-group"><label for="sb-pass">Password</label><input id="sb-pass" type="password" class="input" placeholder="Min 6 characters" /></div>
@@ -1689,6 +1673,28 @@
           <p class="insp-sub" id="sb-auth-msg" style="margin-top:8px;"></p>
         </div>
       `}
+
+      <details class="insp-card" ${needsSql || !configured ? 'open' : ''}>
+        <summary style="cursor:pointer;font-weight:700;font-size:12.5px;color:var(--ink-2);">One-Time Database Setup (SQL Tables)</summary>
+        <p class="insp-sub" style="margin:8px 0;">If sync shows <b>Error 404</b>, tap <b>Copy SQL Setup</b>, open your SQL Editor, paste, and click <b>Run</b> once.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-xs btn-primary" id="sb-copy-sql">Copy SQL Setup</button>
+          <a class="btn btn-xs btn-ghost" href="${escapeHTML(sqlEditorUrl)}" target="_blank" rel="noopener" style="text-decoration:none;">Open My SQL Editor</a>
+        </div>
+        <p class="insp-sub" id="sb-sql-msg" style="margin:6px 0 0;font-size:11.5px;"></p>
+      </details>
+
+      <details class="insp-card" ${!configured ? 'open' : ''}>
+        <summary style="cursor:pointer;font-weight:700;font-size:12.5px;color:var(--ink-2);">Connection Settings</summary>
+        <div class="form-grid" style="margin-top:8px;">
+          <div class="field-group full"><label for="sb-url">Project URL</label><input id="sb-url" class="input mono" value="${escapeHTML(cfg.url)}" placeholder="https://xxxx.supabase.co" /></div>
+          <div class="field-group full"><label for="sb-key">Publishable / Anon Key</label><input id="sb-key" class="input mono" value="${escapeHTML(cfg.anonKey)}" placeholder="sb_publishable_... or eyJ..." /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+          <button class="btn btn-xs btn-primary" id="sb-save-cfg">Save Connection</button>
+        </div>
+      </details>
+
       <div class="modal-actions">
         <button class="btn btn-ghost" id="m-cancel">Close</button>
       </div>
@@ -1702,7 +1708,7 @@
           const sql = await res.text();
           if (navigator.clipboard?.writeText) {
             await navigator.clipboard.writeText(sql);
-            msg.textContent = 'Copied! Now paste into Supabase → SQL Editor → New Query → Run.';
+            msg.textContent = 'Copied! Now click "Open My SQL Editor", paste, and hit Run.';
           } else {
             msg.innerHTML = `<textarea class="input mono" style="margin-top:6px;height:120px;font-size:11px;">${escapeHTML(sql)}</textarea>`;
           }
@@ -1735,7 +1741,7 @@
       const doAuth = async (mode) => {
         const msg = root.querySelector('#sb-auth-msg');
         if (!cloud.isConfigured()) {
-          msg.textContent = 'Save your Supabase Project URL and Anon Key in Step 2 first.';
+          msg.textContent = 'Save your Supabase Project URL and Publishable Key in Connection Settings first.';
           return;
         }
         const email = root.querySelector('#sb-email').value.trim();
