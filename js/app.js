@@ -507,24 +507,46 @@
                 <div class="row-title">${escapeHTML(o.title)}</div>
                 <div class="row-meta">${escapeHTML(o.category)} · ${escapeHTML(fmtShort(o.date))}</div>
                 <div class="row-meta" style="margin-top:3px;">${escapeHTML(o.notes)}</div>
+                ${o.photoSrc ? `<img class="obs-thumb obs-photo-open" data-oid="${escapeHTML(o.id)}" src="${escapeHTML(o.photoSrc)}" alt="${escapeHTML(o.title)} photo" />` : ''}
               </div>
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
                 ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : o.severity)}
+                <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">${o.photoSrc ? 'Photo' : '+ Photo'}</button>
                 <button class="btn btn-xs btn-ghost obs-toggle-btn" data-oid="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
               </div>
             </div>
           `).join('')}
         </div>
       `;
-      body.querySelector('#insp-new-pin')?.addEventListener('click', () => activateTool('pin'));
+      body.querySelector('#insp-new-pin')?.addEventListener('click', () => {
+        if (isGeoMode()) $('btn-geo-pin')?.click();
+        else activateTool('pin');
+      });
+      body.querySelectorAll('.obs-photo-open').forEach((img) => {
+        img.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const o = obsList.find((x) => x.id === img.dataset.oid);
+          if (o) openObsPhotoModal(o);
+        });
+      });
+      body.querySelectorAll('.obs-add-photo-btn').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const o = state.data.observations.find((x) => x.id === btn.dataset.oid);
+          if (!o) return;
+          if (o.photoSrc) openObsPhotoModal(o);
+          else pickAndAttachObsPhoto(o);
+        });
+      });
       body.querySelectorAll('[data-obs-id]').forEach((row) => {
         row.addEventListener('click', (e) => {
-          if (e.target.closest('.obs-toggle-btn')) return;
+          if (e.target.closest('.obs-toggle-btn, .obs-add-photo-btn, .obs-photo-open')) return;
           const o = obsList.find((x) => x.id === row.dataset.obsId);
           if (!o) return;
           state.selectedObsId = o.id;
           if (o.captureId) state.primaryCaptureId = o.captureId;
-          map.focusPoint(o.x, o.y, 2.2);
+          if (isGeoMode() && geoMap && o.lat != null && o.lon != null) geoMap.focusLatLng(o.lat, o.lon, 18);
+          else if (o.x != null && o.y != null) map.focusPoint(o.x, o.y, 2.2);
           renderAllMapUI();
         });
       });
@@ -534,6 +556,7 @@
           const o = state.data.observations.find((x) => x.id === btn.dataset.oid);
           if (!o) return;
           o.status = o.status === 'resolved' ? 'open' : 'resolved';
+          o.updatedAt = new Date().toISOString();
           await persist();
           renderAll();
           toast(o.status === 'resolved' ? 'Marked observation resolved' : 'Reopened observation');
@@ -865,28 +888,44 @@
               <span>${escapeHTML(o.category)}</span>
               ${fld ? `<span>· ${escapeHTML(fld.name)}</span>` : ''}
               <span class="mono">· ${escapeHTML(fmtDate(o.date))}</span>
+              ${o.photoSrc ? `<img class="obs-thumb obs-thumb-lg obs-photo-open" data-oid="${escapeHTML(o.id)}" src="${escapeHTML(o.photoSrc)}" alt="${escapeHTML(o.title)} photo" />` : ''}
             </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:5px;">
             <button class="btn btn-xs btn-primary obs-locate-btn" data-id="${escapeHTML(o.id)}">Locate</button>
+            <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">${o.photoSrc ? 'Photo' : '+ Photo'}</button>
             <button class="btn btn-xs btn-ghost obs-res-btn" data-id="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Done'}</button>
           </div>
         </div>
       `;
     }).join('') : '<div class="insp-card"><p class="insp-sub">No matching aerial observations.</p></div>';
 
+    $('observations-list').querySelectorAll('.obs-photo-open').forEach((img) => img.addEventListener('click', () => {
+      const o = obsAll.find((x) => x.id === img.dataset.oid);
+      if (o) openObsPhotoModal(o);
+    }));
+    $('observations-list').querySelectorAll('.obs-add-photo-btn').forEach((b) => b.addEventListener('click', () => {
+      const o = state.data.observations.find((x) => x.id === b.dataset.oid);
+      if (!o) return;
+      if (o.photoSrc) openObsPhotoModal(o);
+      else pickAndAttachObsPhoto(o);
+    }));
     $('observations-list').querySelectorAll('.obs-locate-btn').forEach((b) => b.addEventListener('click', () => {
       const o = obsAll.find((x) => x.id === b.dataset.id);
       if (!o) return;
       state.selectedObsId = o.id;
       if (o.captureId) state.primaryCaptureId = o.captureId;
       setView('map');
-      setTimeout(() => map.focusPoint(o.x, o.y, 2.3), 60);
+      setTimeout(() => {
+        if (isGeoMode() && geoMap && o.lat != null && o.lon != null) geoMap.focusLatLng(o.lat, o.lon, 18);
+        else if (o.x != null && o.y != null) map.focusPoint(o.x, o.y, 2.3);
+      }, 60);
     }));
     $('observations-list').querySelectorAll('.obs-res-btn').forEach((b) => b.addEventListener('click', async () => {
       const o = state.data.observations.find((x) => x.id === b.dataset.id);
       if (!o) return;
       o.status = o.status === 'resolved' ? 'open' : 'resolved';
+      o.updatedAt = new Date().toISOString();
       await persist();
       renderAll();
     }));
@@ -1323,13 +1362,96 @@
     });
   }
 
+  function compressFieldPhoto(file, maxDim = 1280) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = () => {
+        const rawUrl = reader.result;
+        const img = new Image();
+        img.onerror = () => resolve(rawUrl);
+        img.onload = () => {
+          const w = img.width;
+          const h = img.height;
+          if (!w || !h) { resolve(rawUrl); return; }
+          const scale = Math.max(w, h) > maxDim ? maxDim / Math.max(w, h) : 1;
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(w * scale);
+          canvas.height = Math.round(h * scale);
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.82));
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function pickAndAttachObsPhoto(obs) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      toast('Attaching photo…');
+      try {
+        obs.photoSrc = await compressFieldPhoto(file, 1280);
+        obs.photoPath = null; // triggers fresh upload to Storage on next sync
+        obs.ownerUserId = obs.ownerUserId || activeFarm()?.ownerUserId || null;
+        obs.updatedAt = new Date().toISOString();
+        await persist();
+        renderAll();
+        toast('Photo attached to pin');
+      } catch {
+        toast('Could not read photo');
+      }
+    };
+    input.click();
+  }
+
+  function openObsPhotoModal(obs) {
+    openModal(obs.title || 'Field Pin Photo', `
+      ${obs.photoSrc ? `<img class="obs-photo-full" src="${escapeHTML(obs.photoSrc)}" alt="${escapeHTML(obs.title)}" />` : `<p class="insp-sub">No photo attached yet.</p>`}
+      <div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">
+          ${statusBadge(obs.status === 'resolved' ? 'resolved' : obs.severity, obs.status === 'resolved' ? 'Resolved' : obs.severity)}
+          <span class="insp-sub" style="margin:0;">${escapeHTML(obs.category)} · ${escapeHTML(fmtDate(obs.date))}</span>
+        </div>
+        ${obs.notes ? `<p class="insp-sub" style="margin:4px 0 0;">${escapeHTML(obs.notes)}</p>` : ''}
+      </div>
+      <div class="modal-actions">
+        ${obs.photoSrc ? `<button class="btn btn-danger" id="op-remove" style="margin-right:auto;">Remove Photo</button>` : ''}
+        <button class="btn btn-ghost" id="op-replace">${obs.photoSrc ? 'Replace Photo' : 'Attach Photo'}</button>
+        <button class="btn btn-primary" id="m-cancel">Done</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#op-replace').addEventListener('click', () => {
+        closeModal();
+        pickAndAttachObsPhoto(obs);
+      });
+      root.querySelector('#op-remove')?.addEventListener('click', async () => {
+        obs.photoSrc = null;
+        obs.photoPath = null;
+        obs.updatedAt = new Date().toISOString();
+        await persist();
+        closeModal();
+        renderAll();
+        toast('Removed photo from pin');
+      });
+    });
+  }
+
   function openNewObsModal(pt, isGeo = false) {
     const fields = farmFields();
     const matched = !isGeo ? fields.find((f) => f.points?.length >= 3 && window.AcrelineStorage.pointInPolygon(pt, f.points)) : null;
     const cap = currentCapture();
+    let attachedPhoto = null;
+
     openModal(isGeo ? 'Drop GPS Observation Pin' : 'Drop Aerial Observation Pin', `
       <div class="form-grid">
-        <div class="field-group full"><label for="o-title">Observation Title</label><input id="o-title" class="input" placeholder="e.g. Dry spot near west valve" /></div>
+        <div class="field-group full"><label for="o-title">Observation Title</label><input id="o-title" class="input" placeholder="e.g. Leaky valve or broken fence" /></div>
         <div class="field-group"><label for="o-cat">Category</label>
           <select id="o-cat" class="input"><option>Irrigation</option><option>Drainage</option><option>Pest / Disease</option><option>Livestock</option><option>Fence / Gate</option><option>Harvest</option><option>Water</option></select>
         </div>
@@ -1339,18 +1461,51 @@
         <div class="field-group full"><label for="o-field">Linked Field</label>
           <select id="o-field" class="input"><option value="">General Farm</option>${fields.map((f) => `<option value="${escapeHTML(f.id)}" ${f.id === matched?.id ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('')}</select>
         </div>
-        <div class="field-group full"><label for="o-notes">Field Notes</label><textarea id="o-notes" class="input" placeholder="What did you spot on the aerial capture?"></textarea></div>
+        <div class="field-group full"><label for="o-notes">Field Notes</label><textarea id="o-notes" class="input" placeholder="What did you spot here?"></textarea></div>
+        <div class="field-group full">
+          <label>Ground Photo (Optional — won't cover satellite map)</label>
+          <div class="obs-attach-row">
+            <button type="button" class="btn btn-ghost btn-sm" id="o-photo-btn">
+              <svg class="ic"><use href="#ic-camera"/></svg>
+              <span>Take / Attach Photo</span>
+            </button>
+            <button type="button" class="btn btn-xs btn-ghost" id="o-photo-clear" hidden>Remove</button>
+            <input type="file" id="o-photo-input" accept="image/*" hidden />
+          </div>
+          <img id="o-photo-prev" class="obs-thumb obs-thumb-lg" hidden alt="Pin photo preview" />
+        </div>
       </div>
       <div class="modal-actions">
         <button class="btn btn-ghost" id="m-cancel">Cancel</button>
         <button class="btn btn-primary" id="m-save">Save Pin</button>
       </div>
     `, (root) => {
+      const pInput = root.querySelector('#o-photo-input');
+      const pPrev = root.querySelector('#o-photo-prev');
+      const pClear = root.querySelector('#o-photo-clear');
+
+      root.querySelector('#o-photo-btn').addEventListener('click', () => pInput.click());
+      pInput.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        attachedPhoto = await compressFieldPhoto(file, 1280);
+        pPrev.src = attachedPhoto;
+        pPrev.hidden = false;
+        pClear.hidden = false;
+      });
+      pClear.addEventListener('click', () => {
+        attachedPhoto = null;
+        pInput.value = '';
+        pPrev.hidden = true;
+        pClear.hidden = true;
+      });
+
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
       root.querySelector('#m-save').addEventListener('click', async () => {
         const obs = {
           id: uid('obs'),
           farmId: activeFarm().id,
+          ownerUserId: activeFarm()?.ownerUserId || null,
           captureId: cap?.id || null,
           fieldId: root.querySelector('#o-field').value || null,
           title: root.querySelector('#o-title').value.trim() || 'Field Observation',
@@ -1363,15 +1518,18 @@
           lat: isGeo ? pt[0] : null,
           lon: isGeo ? pt[1] : null,
           notes: root.querySelector('#o-notes').value.trim(),
+          photoSrc: attachedPhoto,
+          photoPath: null,
           updatedAt: new Date().toISOString()
         };
         state.data.observations.push(obs);
         state.selectedObsId = obs.id;
         await persist();
         closeModal();
-        activateTool('pan');
+        if (isGeo) $('geo-cancel-btn')?.click();
+        else activateTool('pan');
         renderAll();
-        toast('Observation pin added to map');
+        toast(attachedPhoto ? 'Pin & photo saved to map' : 'Observation pin added to map');
       });
     });
   }

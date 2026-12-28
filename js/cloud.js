@@ -266,19 +266,28 @@
   function rowToLlog(r) {
     return { id: r.id, farmId: r.farm_id, herdId: r.herd_id, date: r.date, type: r.type, summary: r.summary, detail: r.detail || '', updatedAt: r.updated_at };
   }
+  const PHOTO_TAG_RE = /\n?\[\[photo:([^\]]+)\]\]\s*$/;
+
   function obsToRow(o, uid) {
+    let notes = (o.notes || '').replace(PHOTO_TAG_RE, '').trim();
+    if (o.photoPath) notes = `${notes}\n[[photo:${o.photoPath}]]`;
     return {
       id: o.id, user_id: uid, farm_id: o.farmId, capture_id: o.captureId || null, field_id: o.fieldId || null,
       title: o.title, category: o.category, severity: o.severity, status: o.status, date: o.date,
-      x: o.x ?? null, y: o.y ?? null, lat: o.lat ?? null, lon: o.lon ?? null, notes: o.notes || '',
+      x: o.x ?? null, y: o.y ?? null, lat: o.lat ?? null, lon: o.lon ?? null, notes,
       deleted: Boolean(o.deleted), updated_at: ts(o.updatedAt)
     };
   }
   function rowToObs(r) {
+    const raw = r.notes || '';
+    const m = raw.match(PHOTO_TAG_RE);
     return {
       id: r.id, farmId: r.farm_id, captureId: r.capture_id, fieldId: r.field_id,
       title: r.title, category: r.category, severity: r.severity, status: r.status, date: r.date,
-      x: r.x, y: r.y, lat: r.lat, lon: r.lon, notes: r.notes || '', updatedAt: r.updated_at
+      x: r.x, y: r.y, lat: r.lat, lon: r.lon,
+      notes: raw.replace(PHOTO_TAG_RE, '').trim(),
+      photoPath: m ? m[1] : null,
+      updatedAt: r.updated_at
     };
   }
   function clogToRow(l, uid) {
@@ -357,6 +366,31 @@
       }
     }
 
+    // 1b. Upload any new ground-level observation pin photos into the farm OWNER's private folder
+    for (const o of (localState.observations || [])) {
+      if (demoFarmIds.has(o.farmId)) continue;
+      if (o.photoSrc && o.photoSrc.startsWith('data:image/') && !o.photoPath) {
+        const ownerId = o.ownerUserId || farmOwnerById.get(o.farmId) || uid;
+        o.ownerUserId = ownerId;
+        const path = `${ownerId}/${o.farmId}/obs/${o.id}.jpg`;
+        try {
+          const blob = dataUrlToBlob(o.photoSrc);
+          const cfg = getConfig();
+          const upRes = await fetch(`${cfg.url}/storage/v1/object/drone-imagery/${path}`, {
+            method: 'POST',
+            headers: {
+              apikey: cfg.anonKey,
+              Authorization: `Bearer ${getSession().access_token}`,
+              'Content-Type': blob.type || 'image/jpeg',
+              'x-upsert': 'true'
+            },
+            body: blob
+          });
+          if (upRes.ok) o.photoPath = path;
+        } catch (e) { console.warn('Pin photo sync skipped:', e); }
+      }
+    }
+
     // 2. Push local non-demo records + pull remote records & merge by updatedAt
     for (const def of TABLES) {
       const localItems = (localState[def.key] || []).filter((it) => {
@@ -413,6 +447,10 @@
             const url = await signedCaptureUrl(incoming.storagePath);
             if (url) { incoming.src = url; incoming.thumb = url; }
           }
+          if (def.key === 'observations' && incoming.photoPath) {
+            const url = await signedCaptureUrl(incoming.photoPath);
+            if (url) incoming.photoSrc = url;
+          }
           byId.set(incoming.id, incoming);
         } else {
           existing.ownerUserId = existing.ownerUserId || r.user_id;
@@ -423,7 +461,13 @@
               incoming.src = existing.src;
               incoming.thumb = existing.thumb || existing.src;
             }
+            if (def.key === 'observations' && existing.photoSrc && !incoming.photoSrc) {
+              incoming.photoSrc = existing.photoSrc;
+            }
             byId.set(incoming.id, incoming);
+          } else if (def.key === 'observations' && incoming.photoPath && !existing.photoSrc) {
+            const url = await signedCaptureUrl(incoming.photoPath);
+            if (url) { existing.photoPath = incoming.photoPath; existing.photoSrc = url; }
           }
         }
       }
