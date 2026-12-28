@@ -216,3 +216,6 @@ drop policy if exists "drone_imagery_owner_delete" on storage.objects;
 create policy "drone_imagery_owner_delete"
   on storage.objects for delete to authenticated
   using (bucket_id = 'drone-imagery' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- Immediately refresh Supabase API schema cache so Canopy can sync right away
+notify pgrst, 'reload schema';

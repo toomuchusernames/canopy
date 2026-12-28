@@ -145,14 +145,17 @@
     try {
       await window.AcrelineCloud.syncAll(state.data);
       await saveState(state.data);
+      state.lastSyncError = null;
+      state.lastSyncTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
       updateSyncBadge('synced', 'Synced');
       if (manual) {
         renderAll();
         toast('Synced farm records & drone photos with cloud');
       }
     } catch (err) {
+      state.lastSyncError = err.message || 'Cloud sync failed';
       updateSyncBadge('local', 'Sync Error');
-      if (manual) toast(err.message || 'Cloud sync failed');
+      if (manual) toast(state.lastSyncError);
     }
   }
 
@@ -1625,15 +1628,36 @@
     const sess = cloud.getSession();
 
     openModal('Cloud Sync & Account (Supabase)', `
-      <p class="insp-sub" style="margin:0;">Sync farms, field boundaries, crop &amp; livestock records, and private drone photography across iPhone, Android, and desktop using your own free Supabase project.</p>
+      <p class="insp-sub" style="margin:0;">Follow these 3 quick steps once to sync your farms, fields, records, and drone photos across iPhone, Android, and desktop.</p>
+
+      ${state.lastSyncError ? `
+        <div style="padding:10px 12px;border-radius:10px;background:var(--urgent-soft);border:1px solid rgba(180,63,50,0.28);color:var(--urgent);font-size:12.5px;line-height:1.4;">
+          <strong>Sync issue:</strong> ${escapeHTML(state.lastSyncError)}
+        </div>
+      ` : state.lastSyncTime ? `
+        <div style="padding:9px 12px;border-radius:10px;background:var(--healthy-soft);border:1px solid rgba(40,117,73,0.25);color:var(--healthy);font-size:12.5px;">
+          <strong>Synced cleanly</strong> at ${escapeHTML(state.lastSyncTime)}
+        </div>
+      ` : ''}
+
       <div class="insp-card">
-        <div class="section-label" style="margin-bottom:8px;">1. Supabase Project Connection</div>
+        <div class="section-label" style="margin-bottom:6px;">Step 1 — Create Tables in Supabase (One Time)</div>
+        <p class="insp-sub" style="margin:0 0 8px;">In Supabase, open <b>SQL Editor → New Query</b>, paste this setup script, and click <b>Run</b>. (Fixes <b>Error 404</b>!)</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-xs btn-primary" id="sb-copy-sql">Copy SQL Setup</button>
+          <a class="btn btn-xs btn-ghost" href="https://supabase.com/dashboard" target="_blank" rel="noopener" style="text-decoration:none;">Open Supabase</a>
+        </div>
+        <p class="insp-sub" id="sb-sql-msg" style="margin:6px 0 0;font-size:11.5px;"></p>
+      </div>
+
+      <div class="insp-card">
+        <div class="section-label" style="margin-bottom:8px;">Step 2 — Connect Your Project</div>
         <div class="form-grid">
-          <div class="field-group full"><label for="sb-url">Project URL</label><input id="sb-url" class="input mono" value="${escapeHTML(cfg.url)}" placeholder="https://xxxx.supabase.co" /></div>
+          <div class="field-group full"><label for="sb-url">Project URL (from Project Settings → API)</label><input id="sb-url" class="input mono" value="${escapeHTML(cfg.url)}" placeholder="https://xxxx.supabase.co" /></div>
           <div class="field-group full"><label for="sb-key">Publishable / Anon Key</label><input id="sb-key" class="input mono" value="${escapeHTML(cfg.anonKey)}" placeholder="sb_publishable_... or eyJ..." /></div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap;">
-          <span class="insp-sub" style="margin:0;font-size:11px;">Run <code>supabase/schema.sql</code> once in Supabase SQL Editor.</span>
+          <span class="insp-sub" style="margin:0;font-size:11px;">Dashboard URLs are converted automatically.</span>
           <button class="btn btn-xs btn-primary" id="sb-save-cfg">Save Connection</button>
         </div>
       </div>
@@ -1643,7 +1667,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Changes save offline first, then sync across your devices.</div>
+              <div class="insp-sub">Step 3 ready — changes save offline first, then sync across devices.</div>
             </div>
             <div style="display:flex;gap:6px;">
               <button class="btn btn-primary btn-sm" id="sb-sync-now">Sync Now</button>
@@ -1653,7 +1677,7 @@
         </div>
       ` : `
         <div class="insp-card">
-          <div class="section-label" style="margin-bottom:8px;">2. Account Sign In / Create Account</div>
+          <div class="section-label" style="margin-bottom:8px;">Step 3 — Sign In / Create Account</div>
           <div class="form-grid">
             <div class="field-group"><label for="sb-email">Email</label><input id="sb-email" type="email" class="input" placeholder="you@farm.com" /></div>
             <div class="field-group"><label for="sb-pass">Password</label><input id="sb-pass" type="password" class="input" placeholder="Min 6 characters" /></div>
@@ -1670,10 +1694,28 @@
       </div>
     `, (root) => {
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
+
+      root.querySelector('#sb-copy-sql').addEventListener('click', async () => {
+        const msg = root.querySelector('#sb-sql-msg');
+        try {
+          const res = await fetch('./supabase/schema.sql');
+          const sql = await res.text();
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(sql);
+            msg.textContent = 'Copied! Now paste into Supabase → SQL Editor → New Query → Run.';
+          } else {
+            msg.innerHTML = `<textarea class="input mono" style="margin-top:6px;height:120px;font-size:11px;">${escapeHTML(sql)}</textarea>`;
+          }
+        } catch {
+          msg.textContent = 'Open supabase/schema.sql in your GitHub repo to copy the setup script.';
+        }
+      });
+
       root.querySelector('#sb-save-cfg').addEventListener('click', () => {
         const u = root.querySelector('#sb-url').value;
         const k = root.querySelector('#sb-key').value;
         cloud.saveConfig(u, k);
+        state.lastSyncError = null;
         toast(cloud.isConfigured() ? 'Supabase connection saved' : 'Cleared cloud settings');
         openCloudModal();
       });
@@ -1684,6 +1726,7 @@
       });
       root.querySelector('#sb-signout')?.addEventListener('click', async () => {
         await cloud.signOut();
+        state.lastSyncError = null;
         updateSyncBadge('local', 'Local');
         toast('Signed out — local offline data kept safely');
         openCloudModal();
@@ -1692,7 +1735,7 @@
       const doAuth = async (mode) => {
         const msg = root.querySelector('#sb-auth-msg');
         if (!cloud.isConfigured()) {
-          msg.textContent = 'Save your Supabase Project URL and Anon Key first.';
+          msg.textContent = 'Save your Supabase Project URL and Anon Key in Step 2 first.';
           return;
         }
         const email = root.querySelector('#sb-email').value.trim();

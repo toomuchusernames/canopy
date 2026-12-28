@@ -14,18 +14,29 @@
     { key: 'tasks', table: 'tasks', toRow: taskToRow, fromRow: rowToTask }
   ];
 
+  function normalizeSupabaseUrl(raw) {
+    let u = (raw || '').trim();
+    if (!u) return '';
+    // Auto-convert pasted dashboard link: https://supabase.com/dashboard/project/<ref>/...
+    const dash = u.match(/supabase\.com\/dashboard\/project\/([a-z0-9]+)/i);
+    if (dash) return `https://${dash[1]}.supabase.co`;
+    if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
+    u = u.replace(/\/(rest|auth|storage)\/v1.*$/i, '');
+    return u.replace(/\/+$/, '');
+  }
+
   function getConfig() {
     const def = window.ACRELINE_CONFIG || {};
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch {}
     return {
-      url: (saved.url || def.supabaseUrl || '').replace(/\/+$/, ''),
-      anonKey: saved.anonKey || def.supabaseAnonKey || ''
+      url: normalizeSupabaseUrl(saved.url || def.supabaseUrl || ''),
+      anonKey: (saved.anonKey || def.supabaseAnonKey || '').trim()
     };
   }
 
   function saveConfig(url, anonKey) {
-    const clean = { url: (url || '').trim().replace(/\/+$/, ''), anonKey: (anonKey || '').trim() };
+    const clean = { url: normalizeSupabaseUrl(url), anonKey: (anonKey || '').trim() };
     localStorage.setItem(CFG_KEY, JSON.stringify(clean));
     return clean;
   }
