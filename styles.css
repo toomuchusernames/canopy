@@ -2071,6 +2071,21 @@ textarea.input {
   cursor: pointer;
 }
 
+.geo-pin-wrap {
+  display: grid !important;
+  place-items: center;
+  touch-action: none;
+}
+
+.geo-pin-wrap.draggable .geo-pin-dot {
+  cursor: grab;
+}
+
+.geo-pin-wrap.draggable .geo-pin-dot:active {
+  cursor: grabbing;
+  transform: scale(1.18);
+}
+
 .geo-pin-dot {
   width: 18px;
   height: 18px;
@@ -2078,6 +2093,20 @@ textarea.input {
   border: 2.5px solid #fff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
   cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.geo-pin-dot.sel {
+  box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.35), 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+.obs-marker.draggable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.obs-marker.draggable:active {
+  cursor: grabbing;
 }
 
 .geo-drone-bar {

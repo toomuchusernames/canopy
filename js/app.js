@@ -626,7 +626,8 @@
       observations: farmObs(),
       livestock: farmHerds(),
       selectedFieldId: state.selectedFieldId,
-      selectedObsId: state.selectedObsId
+      selectedObsId: state.selectedObsId,
+      readOnly: isCurrentFarmReadOnly()
     };
 
     if (geo && geoMap) {
@@ -778,6 +779,7 @@
           <span class="section-label" style="margin:0;">Scouting Pins (${obsList.length})</span>
           <button class="btn btn-xs btn-primary" id="insp-new-pin">+ Drop Pin</button>
         </div>
+        ${isCurrentFarmReadOnly() ? '' : '<p class="insp-sub" style="margin:0;font-size:11.5px;">Tip: Drag any pin on the map to move it.</p>'}
         <div class="field-list-compact">
           ${obsList.map((o) => {
             const isVid = isVideoMedia(o, true);
@@ -2744,7 +2746,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v16</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v17</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
@@ -3229,7 +3231,19 @@
           toast(`${herd.name} · ${herd.headCount} head`);
         }
       },
-      onPinTap: (pt) => openNewObsModal(pt),
+      onPinTap: (pt) => { if (!isCurrentFarmReadOnly()) openNewObsModal(pt); },
+      onMoveObs: async (oid, pt) => {
+        if (isCurrentFarmReadOnly()) return;
+        const obs = state.data.observations.find((o) => o.id === oid);
+        if (!obs) return;
+        obs.x = pt[0];
+        obs.y = pt[1];
+        obs.updatedAt = new Date().toISOString();
+        state.selectedObsId = oid;
+        await persist();
+        renderAllMapUI();
+        toast('Moved pin to new location');
+      },
       onDrawChange: (pts) => {
         if (pts.length >= 3) {
           const ac = fieldAcres({ points: pts }, activeFarm());
@@ -3275,7 +3289,19 @@
             toast(`${herd.name} · ${herd.headCount} head`);
           }
         },
-        onPinTap: (ll) => openNewObsModal(ll, true),
+        onPinTap: (ll) => { if (!isCurrentFarmReadOnly()) openNewObsModal(ll, true); },
+        onMoveObs: async (oid, ll) => {
+          if (isCurrentFarmReadOnly()) return;
+          const obs = state.data.observations.find((o) => o.id === oid);
+          if (!obs) return;
+          obs.lat = ll[0];
+          obs.lon = ll[1];
+          obs.updatedAt = new Date().toISOString();
+          state.selectedObsId = oid;
+          await persist();
+          renderAllMapUI();
+          toast('Moved pin to new location');
+        },
         onDrawChange: (pts) => {
           if (pts.length >= 3) {
             const ac = window.AcrelineStorage.geoPolygonAcres(pts);

@@ -361,20 +361,31 @@
         m.addTo(this.pinGroup);
       }
 
+      const canDrag = !this.currentState.readOnly && this.tool === 'pan';
       for (const o of (this.currentState.observations || [])) {
         if (o.lat == null || o.lon == null) continue;
         const fill = o.status === 'resolved' ? '#647068' : (sevColor[o.severity] || '#C47B2B');
+        const isSel = o.id === this.currentState.selectedObsId;
         const m = L.marker([o.lat, o.lon], {
+          draggable: canDrag,
+          autoPan: true,
+          zIndexOffset: isSel ? 400 : 200,
           icon: L.divIcon({
-            className: 'geo-pin-wrap',
-            html: `<div class="geo-pin-dot" style="background:${fill}"></div>`,
-            iconSize: [18, 18],
-            iconAnchor: [9, 9]
+            className: `geo-pin-wrap${canDrag ? ' draggable' : ''}`,
+            html: `<div class="geo-pin-dot${isSel ? ' sel' : ''}" style="background:${fill}"></div>`,
+            iconSize: [32, 32],
+            iconAnchor: [16, 16]
           })
         });
         m.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
           this.opts.onSelectObs?.(o.id);
+        });
+        m.on('dragend', (e) => {
+          const ll = e.target.getLatLng();
+          o.lat = ll.lat;
+          o.lon = ll.lng;
+          this.opts.onMoveObs?.(o.id, [ll.lat, ll.lng]);
         });
         m.addTo(this.pinGroup);
       }

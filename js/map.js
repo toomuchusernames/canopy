@@ -552,16 +552,20 @@
       // 3. Observation pins
       if (this.showPins && observations && observations.length) {
         const sevColor = { urgent: '#B43F32', watch: '#C47B2B', healthy: '#287549' };
+        const canDrag = interactive && !this.currentState.readOnly && this.tool === 'pan';
         for (const obs of observations) {
+          if (typeof obs.x !== 'number' || typeof obs.y !== 'number') continue;
           const isResolved = obs.status === 'resolved';
           const isSel = obs.id === selectedObsId;
           const fill = isResolved ? '#647068' : (sevColor[obs.severity] || '#C47B2B');
           const g = el('g', {
-            class: 'obs-marker',
+            class: `obs-marker${canDrag ? ' draggable' : ''}`,
             transform: `translate(${(obs.x * this.baseW).toFixed(1)}, ${(obs.y * this.baseH).toFixed(1)}) scale(${inv.toFixed(3)})`
           });
+          // Generous invisible thumb hit target for mobile dragging
+          g.appendChild(el('circle', { cx: '0', cy: '-12', r: '22', fill: 'transparent' }));
           if (isSel) {
-            g.appendChild(el('circle', { r: '17', fill: 'rgba(255,255,255,0.28)', stroke: '#FFFFFF', 'stroke-width': '2' }));
+            g.appendChild(el('circle', { cx: '0', cy: '-12', r: '18', fill: 'rgba(255,255,255,0.28)', stroke: '#FFFFFF', 'stroke-width': '2' }));
           }
           // Crisp pin teardrop
           const path = el('path', {
@@ -572,7 +576,44 @@
           });
           const dot = el('circle', { cx: '0', cy: '-14', r: '4.2', fill: '#FFFFFF' });
           g.append(path, dot);
-          if (interactive) {
+          if (canDrag) {
+            let dragging = false;
+            let moved = false;
+            let startX = 0;
+            let startY = 0;
+            let lastPt = [obs.x, obs.y];
+            g.addEventListener('pointerdown', (e) => {
+              e.stopPropagation();
+              dragging = true;
+              moved = false;
+              startX = e.clientX;
+              startY = e.clientY;
+              lastPt = [obs.x, obs.y];
+              g.setPointerCapture(e.pointerId);
+            });
+            g.addEventListener('pointermove', (e) => {
+              if (!dragging) return;
+              e.stopPropagation();
+              if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < 4) return;
+              moved = true;
+              lastPt = this.clientToNormalized(e.clientX, e.clientY);
+              g.setAttribute('transform', `translate(${(lastPt[0] * this.baseW).toFixed(1)}, ${(lastPt[1] * this.baseH).toFixed(1)}) scale(${inv.toFixed(3)})`);
+            });
+            const endPin = (e) => {
+              if (!dragging) return;
+              e.stopPropagation();
+              dragging = false;
+              if (moved) {
+                obs.x = lastPt[0];
+                obs.y = lastPt[1];
+                this.opts.onMoveObs?.(obs.id, lastPt);
+              } else {
+                this.opts.onSelectObs?.(obs.id);
+              }
+            };
+            g.addEventListener('pointerup', endPin);
+            g.addEventListener('pointercancel', endPin);
+          } else if (interactive) {
             g.addEventListener('click', (e) => {
               if (this.tool !== 'pan' || this.dragMoved) return;
               e.stopPropagation();
