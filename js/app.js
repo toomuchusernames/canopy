@@ -224,20 +224,93 @@
       }
     }
     for (const o of (state.data.observations || [])) {
-      if (!isVideoMedia(o, true)) continue;
-      if (!o.photoSrc || o.photoSrc.startsWith('blob:')) {
-        const blob = await window.AcrelineStorage.getMediaBlob(o.id);
-        if (blob) {
-          o.photoSrc = URL.createObjectURL(blob);
-          o.photoMediaType = 'video';
-        } else if (o.photoSrc && o.photoSrc.startsWith('blob:')) {
-          o.photoSrc = null;
+      const list = getObsMedia(o);
+      for (const m of list) {
+        if (m.mediaType !== 'video' && !window.AcrelineStorage.isVideoUrl(m.path || m.src)) continue;
+        if (!m.src || m.src.startsWith('blob:')) {
+          const blob = (await window.AcrelineStorage.getMediaBlob(m.blobKey || m.id))
+            || (await window.AcrelineStorage.getMediaBlob(o.id));
+          if (blob) {
+            m.src = URL.createObjectURL(blob);
+            m.mediaType = 'video';
+          } else if (m.src && m.src.startsWith('blob:')) {
+            m.src = null;
+          }
+        }
+        if (!m.thumb || window.AcrelineStorage.isVideoUrl(m.thumb)) {
+          m.thumb = VIDEO_POSTER_SVG;
         }
       }
-      if (!o.photoThumb || window.AcrelineStorage.isVideoUrl(o.photoThumb)) {
-        o.photoThumb = VIDEO_POSTER_SVG;
+      syncObsLegacyMedia(o);
+    }
+  }
+
+  function getObsMedia(obs) {
+    if (!obs) return [];
+    if (!Array.isArray(obs.media)) {
+      if (obs.photoSrc || obs.photoThumb || obs.photoPath) {
+        obs.media = [{
+          id: obs.id,
+          blobKey: obs.id,
+          src: obs.photoSrc || null,
+          thumb: obs.photoThumb || null,
+          path: obs.photoPath || null,
+          mediaType: obs.photoMediaType || (window.AcrelineStorage?.isVideoUrl?.(obs.photoPath || obs.photoSrc) ? 'video' : 'image'),
+          ext: obs.photoExt || null,
+          durationSec: obs.photoDurationSec ?? null
+        }];
+      } else {
+        obs.media = [];
       }
     }
+    return obs.media;
+  }
+
+  function syncObsLegacyMedia(obs) {
+    if (!obs) return;
+    const list = Array.isArray(obs.media) ? obs.media : [];
+    const first = list[0] || null;
+    obs.photoSrc = first ? (first.src || null) : null;
+    obs.photoThumb = first ? (first.thumb || null) : null;
+    obs.photoPath = list.find((m) => m?.path)?.path || null;
+    obs.photoMediaType = first ? (first.mediaType || null) : null;
+    obs.photoExt = first ? (first.ext || null) : null;
+    obs.photoDurationSec = first ? (first.durationSec ?? null) : null;
+  }
+
+  function renderObsMediaStrip(obs, lg = false) {
+    const list = getObsMedia(obs);
+    if (!list.length) return '';
+    return `<div class="obs-media-strip">${list.map((m, idx) => {
+      const isVid = m.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(m.path || m.src);
+      const thumbSrc = isVid ? (m.thumb || VIDEO_POSTER_SVG) : (m.src || '');
+      if (!thumbSrc) return '';
+      const durText = isVid ? (formatDuration(m.durationSec) || 'Video') : '';
+      return `
+        <div class="obs-media-wrap obs-photo-open" data-oid="${escapeHTML(obs.id)}" data-midx="${idx}">
+          <img class="obs-thumb${lg ? ' obs-thumb-lg' : ''}" src="${escapeHTML(thumbSrc)}" alt="${escapeHTML(obs.title)} ${isVid ? 'video' : 'photo'} ${idx + 1}" />
+          ${isVid ? `<span class="video-badge"><svg class="ic"><use href="#ic-play"/></svg>${escapeHTML(durText)}</span>` : ''}
+        </div>`;
+    }).join('')}</div>`;
+  }
+
+  async function deleteObsPin(obsId) {
+    if (isCurrentFarmReadOnly()) {
+      toast('View-only farm — cannot delete pin');
+      return;
+    }
+    const obs = state.data.observations.find((x) => x.id === obsId);
+    if (!obs) return;
+    const list = getObsMedia(obs);
+    await window.AcrelineStorage?.deleteMediaBlob?.(obsId);
+    for (const m of list) {
+      if (m.blobKey) await window.AcrelineStorage?.deleteMediaBlob?.(m.blobKey);
+      if (m.id) await window.AcrelineStorage?.deleteMediaBlob?.(m.id);
+    }
+    if (state.selectedObsId === obsId) state.selectedObsId = null;
+    await softDeleteItem('observations', 'observations', obsId);
+    renderAll();
+    toast('Pin deleted');
   }
 
   function openVideoModal(cap) {
@@ -782,26 +855,22 @@
         ${isCurrentFarmReadOnly() ? '' : '<p class="insp-sub" style="margin:0;font-size:11.5px;">Tip: Drag any pin on the map to move it.</p>'}
         <div class="field-list-compact">
           ${obsList.map((o) => {
-            const isVid = isVideoMedia(o, true);
-            const hasMedia = Boolean(o.photoSrc || o.photoThumb || o.photoPath);
-            const thumbSrc = isVid ? (o.photoThumb || VIDEO_POSTER_SVG) : o.photoSrc;
-            const durText = isVid ? (formatDuration(o.photoDurationSec) || 'Video') : '';
+            const mediaList = getObsMedia(o);
             return `
             <div class="field-row-btn${o.id === state.selectedObsId ? ' selected' : ''}" data-obs-id="${escapeHTML(o.id)}">
               <div class="row-main">
                 <div class="row-title">${escapeHTML(o.title)}</div>
-                <div class="row-meta">${escapeHTML(o.category)} · ${escapeHTML(fmtShort(o.date))}</div>
+                <div class="row-meta">${escapeHTML(o.category)} · ${escapeHTML(fmtShort(o.date))}${mediaList.length ? ` · ${mediaList.length} media` : ''}</div>
                 <div class="row-meta" style="margin-top:3px;">${escapeHTML(o.notes)}</div>
-                ${hasMedia && thumbSrc ? `
-                  <div class="obs-media-wrap obs-photo-open" data-oid="${escapeHTML(o.id)}">
-                    <img class="obs-thumb" src="${escapeHTML(thumbSrc)}" alt="${escapeHTML(o.title)} ${isVid ? 'video' : 'photo'}" />
-                    ${isVid ? `<span class="video-badge"><svg class="ic"><use href="#ic-play"/></svg>${escapeHTML(durText)}</span>` : ''}
-                  </div>` : ''}
+                ${renderObsMediaStrip(o, false)}
               </div>
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
                 ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : o.severity)}
-                <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">${hasMedia ? (isVid ? 'Video' : 'Photo') : '+ Media'}</button>
-                <button class="btn btn-xs btn-ghost obs-toggle-btn" data-oid="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
+                <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">+ Media</button>
+                <div style="display:flex;gap:4px;">
+                  <button class="btn btn-xs btn-ghost obs-toggle-btn" data-oid="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
+                  <button class="btn btn-xs btn-ghost obs-del-btn" data-oid="${escapeHTML(o.id)}" title="Delete pin" style="color:var(--danger,#B43F32);"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>
+                </div>
               </div>
             </div>`;
           }).join('')}
@@ -815,21 +884,25 @@
         el.addEventListener('click', (e) => {
           e.stopPropagation();
           const o = obsList.find((x) => x.id === el.dataset.oid);
-          if (o) openObsPhotoModal(o);
+          if (o) openObsPhotoModal(o, Number(el.dataset.midx || 0));
         });
       });
       body.querySelectorAll('.obs-add-photo-btn').forEach((btn) => {
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const o = state.data.observations.find((x) => x.id === btn.dataset.oid);
-          if (!o) return;
-          if (o.photoSrc || o.photoThumb || o.photoPath) openObsPhotoModal(o);
-          else pickAndAttachObsPhoto(o);
+          if (o) pickAndAttachObsPhoto(o);
+        });
+      });
+      body.querySelectorAll('.obs-del-btn').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await deleteObsPin(btn.dataset.oid);
         });
       });
       body.querySelectorAll('[data-obs-id]').forEach((row) => {
         row.addEventListener('click', (e) => {
-          if (e.target.closest('.obs-toggle-btn, .obs-add-photo-btn, .obs-photo-open')) return;
+          if (e.target.closest('.obs-toggle-btn, .obs-add-photo-btn, .obs-del-btn, .obs-photo-open')) return;
           const o = obsList.find((x) => x.id === row.dataset.obsId);
           if (!o) return;
           state.selectedObsId = o.id;
@@ -1228,10 +1301,7 @@
     const fields = farmFields();
     $('observations-list').innerHTML = obsFiltered.length ? obsFiltered.map((o) => {
       const fld = fields.find((x) => x.id === o.fieldId);
-      const isVid = isVideoMedia(o, true);
-      const hasMedia = Boolean(o.photoSrc || o.photoThumb || o.photoPath);
-      const thumbSrc = isVid ? (o.photoThumb || VIDEO_POSTER_SVG) : o.photoSrc;
-      const durText = isVid ? (formatDuration(o.photoDurationSec) || 'Video') : '';
+      const mediaList = getObsMedia(o);
       return `
         <div class="record-item${o.status === 'resolved' ? ' done' : ''}">
           <div class="record-content">
@@ -1242,17 +1312,17 @@
               <span>${escapeHTML(o.category)}</span>
               ${fld ? `<span>· ${escapeHTML(fld.name)}</span>` : ''}
               <span class="mono">· ${escapeHTML(fmtDate(o.date))}</span>
-              ${hasMedia && thumbSrc ? `
-                <div class="obs-media-wrap obs-photo-open" data-oid="${escapeHTML(o.id)}">
-                  <img class="obs-thumb obs-thumb-lg" src="${escapeHTML(thumbSrc)}" alt="${escapeHTML(o.title)} ${isVid ? 'video' : 'photo'}" />
-                  ${isVid ? `<span class="video-badge"><svg class="ic"><use href="#ic-play"/></svg>${escapeHTML(durText)}</span>` : ''}
-                </div>` : ''}
+              ${mediaList.length ? `<span>· ${mediaList.length} media</span>` : ''}
             </div>
+            ${renderObsMediaStrip(o, true)}
           </div>
-          <div style="display:flex;flex-direction:column;gap:5px;">
+          <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-end;">
             <button class="btn btn-xs btn-primary obs-locate-btn" data-id="${escapeHTML(o.id)}">Locate</button>
-            <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">${hasMedia ? (isVid ? 'Video' : 'Photo') : '+ Media'}</button>
-            <button class="btn btn-xs btn-ghost obs-res-btn" data-id="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Done'}</button>
+            <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">+ Media</button>
+            <div style="display:flex;gap:4px;">
+              <button class="btn btn-xs btn-ghost obs-res-btn" data-id="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Done'}</button>
+              <button class="btn btn-xs btn-ghost obs-del-btn" data-oid="${escapeHTML(o.id)}" title="Delete pin" style="color:var(--danger,#B43F32);"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>
+            </div>
           </div>
         </div>
       `;
@@ -1260,13 +1330,14 @@
 
     $('observations-list').querySelectorAll('.obs-photo-open').forEach((el) => el.addEventListener('click', () => {
       const o = obsAll.find((x) => x.id === el.dataset.oid);
-      if (o) openObsPhotoModal(o);
+      if (o) openObsPhotoModal(o, Number(el.dataset.midx || 0));
     }));
     $('observations-list').querySelectorAll('.obs-add-photo-btn').forEach((b) => b.addEventListener('click', () => {
       const o = state.data.observations.find((x) => x.id === b.dataset.oid);
-      if (!o) return;
-      if (o.photoSrc || o.photoThumb || o.photoPath) openObsPhotoModal(o);
-      else pickAndAttachObsPhoto(o);
+      if (o) pickAndAttachObsPhoto(o);
+    }));
+    $('observations-list').querySelectorAll('.obs-del-btn').forEach((b) => b.addEventListener('click', async () => {
+      await deleteObsPin(b.dataset.oid);
     }));
     $('observations-list').querySelectorAll('.obs-locate-btn').forEach((b) => b.addEventListener('click', () => {
       const o = obsAll.find((x) => x.id === b.dataset.id);
@@ -1907,110 +1978,162 @@
     });
   }
 
-  function pickAndAttachObsPhoto(obs) {
+  function pickAndAttachObsPhoto(obs, onDone) {
+    if (isCurrentFarmReadOnly()) {
+      toast('View-only farm — cannot add media');
+      return;
+    }
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*,video/*';
+    input.multiple = true;
     input.onchange = async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      if (isVideoFile(file)) {
-        toast('Processing video…');
-        try {
-          const res = await processVideoFile(file);
-          await window.AcrelineStorage.putMediaBlob(obs.id, res.blob);
-          obs.photoSrc = res.src;
-          obs.photoThumb = res.thumb || VIDEO_POSTER_SVG;
-          obs.photoExt = res.ext;
-          obs.photoDurationSec = res.durationSec;
-          obs.photoMediaType = 'video';
-          obs.photoPath = null; // triggers fresh upload to Storage on next sync
-          obs.ownerUserId = obs.ownerUserId || activeFarm()?.ownerUserId || null;
-          obs.updatedAt = new Date().toISOString();
-          await persist();
-          renderAll();
-          toast('Video attached to pin');
-        } catch (err) {
-          toast(err.message || 'Could not attach video');
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      const list = getObsMedia(obs);
+      let added = 0;
+      toast(files.length > 1 ? `Attaching ${files.length} files…` : 'Attaching media…');
+      for (const file of files) {
+        const mid = uid('m');
+        if (isVideoFile(file)) {
+          try {
+            const res = await processVideoFile(file);
+            const blobKey = `${obs.id}_${mid}`;
+            await window.AcrelineStorage.putMediaBlob(blobKey, res.blob);
+            list.push({
+              id: mid,
+              blobKey,
+              src: res.src,
+              thumb: res.thumb || VIDEO_POSTER_SVG,
+              ext: res.ext,
+              durationSec: res.durationSec,
+              mediaType: 'video',
+              path: null
+            });
+            added++;
+          } catch (err) {
+            toast(err.message || `Could not attach "${file.name}"`);
+          }
+        } else {
+          try {
+            const src = await compressFieldPhoto(file, 1280);
+            list.push({
+              id: mid,
+              src,
+              thumb: null,
+              ext: 'jpg',
+              durationSec: null,
+              mediaType: 'image',
+              path: null
+            });
+            added++;
+          } catch {
+            toast(`Could not read "${file.name}"`);
+          }
         }
-        return;
       }
-      toast('Attaching photo…');
-      try {
-        await window.AcrelineStorage?.deleteMediaBlob?.(obs.id);
-        obs.photoSrc = await compressFieldPhoto(file, 1280);
-        obs.photoThumb = null;
-        obs.photoExt = null;
-        obs.photoDurationSec = null;
-        obs.photoMediaType = 'image';
-        obs.photoPath = null; // triggers fresh upload to Storage on next sync
-        obs.ownerUserId = obs.ownerUserId || activeFarm()?.ownerUserId || null;
-        obs.updatedAt = new Date().toISOString();
-        await persist();
-        renderAll();
-        toast('Photo attached to pin');
-      } catch {
-        toast('Could not read photo');
-      }
+      if (!added) return;
+      syncObsLegacyMedia(obs);
+      obs.ownerUserId = obs.ownerUserId || activeFarm()?.ownerUserId || null;
+      obs.updatedAt = new Date().toISOString();
+      await persist();
+      renderAll();
+      toast(added > 1 ? `Added ${added} items to pin` : 'Added to pin');
+      if (onDone) onDone(list.length - 1);
     };
     input.click();
   }
 
-  function openObsPhotoModal(obs) {
-    const isVid = isVideoMedia(obs, true);
-    const hasMedia = Boolean(obs.photoSrc || obs.photoThumb || obs.photoPath);
-    const durLabel = isVid && obs.photoDurationSec ? formatDuration(obs.photoDurationSec) : '';
-    const mediaHTML = isVid
-      ? (obs.photoSrc
-        ? `<video class="video-player-full" controls playsinline autoplay src="${escapeHTML(obs.photoSrc)}" poster="${escapeHTML(obs.photoThumb || VIDEO_POSTER_SVG)}"></video>`
-        : `<p class="insp-sub">Video isn't loaded locally yet. Tap Sync to stream it from the cloud.</p>`)
-      : (obs.photoSrc
-        ? `<img class="obs-photo-full" src="${escapeHTML(obs.photoSrc)}" alt="${escapeHTML(obs.title)}" />`
-        : `<p class="insp-sub">No photo or video attached yet.</p>`);
+  function openObsPhotoModal(obs, initialIdx = 0) {
+    const list = getObsMedia(obs);
+    let idx = Math.max(0, Math.min(list.length - 1, Number(initialIdx) || 0));
 
-    openModal(obs.title || (isVid ? 'Field Pin Video' : 'Field Pin Photo'), `
-      ${mediaHTML}
-      <div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">
-          ${statusBadge(obs.status === 'resolved' ? 'resolved' : obs.severity, obs.status === 'resolved' ? 'Resolved' : obs.severity)}
-          <span class="insp-sub" style="margin:0;">${escapeHTML(obs.category)} · ${escapeHTML(fmtDate(obs.date))}${durLabel ? ` · ${escapeHTML(durLabel)}` : ''}</span>
+    const renderBody = (root) => {
+      const cur = list[idx] || null;
+      const isVid = cur ? (cur.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(cur.path || cur.src)) : false;
+      const durLabel = isVid && cur?.durationSec ? formatDuration(cur.durationSec) : '';
+      const mediaHTML = cur
+        ? (isVid
+          ? (cur.src
+            ? `<video class="video-player-full" controls playsinline autoplay src="${escapeHTML(cur.src)}" poster="${escapeHTML(cur.thumb || VIDEO_POSTER_SVG)}"></video>`
+            : `<p class="insp-sub">Video isn't loaded locally yet. Tap Sync to stream it from the cloud.</p>`)
+          : (cur.src
+            ? `<img class="obs-photo-full" src="${escapeHTML(cur.src)}" alt="${escapeHTML(obs.title)}" />`
+            : `<p class="insp-sub">Photo isn't loaded locally yet. Tap Sync to load it.</p>`))
+        : `<p class="insp-sub">No photos or videos attached yet.</p>`;
+
+      const thumbsHTML = list.length > 1 ? `
+        <div class="obs-gallery-thumbs">
+          ${list.map((m, i) => {
+            const mVid = m.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(m.path || m.src);
+            const tSrc = mVid ? (m.thumb || VIDEO_POSTER_SVG) : (m.src || VIDEO_POSTER_SVG);
+            return `
+              <button type="button" class="obs-gallery-thumb${i === idx ? ' active' : ''}" data-gidx="${i}">
+                <img src="${escapeHTML(tSrc)}" alt="Item ${i + 1}" />
+                ${mVid ? '<span class="video-badge" style="padding:1px 4px;font-size:8px;"><svg class="ic" style="width:8px;height:8px;"><use href="#ic-play"/></svg></span>' : ''}
+              </button>`;
+          }).join('')}
+        </div>` : '';
+
+      root.innerHTML = `
+        ${mediaHTML}
+        ${thumbsHTML}
+        <div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">
+            ${statusBadge(obs.status === 'resolved' ? 'resolved' : obs.severity, obs.status === 'resolved' ? 'Resolved' : obs.severity)}
+            <span class="insp-sub" style="margin:0;">${escapeHTML(obs.category)} · ${escapeHTML(fmtDate(obs.date))}${list.length ? ` · ${idx + 1}/${list.length}` : ''}${durLabel ? ` · ${escapeHTML(durLabel)}` : ''}</span>
+          </div>
+          ${obs.notes ? `<p class="insp-sub" style="margin:4px 0 0;">${escapeHTML(obs.notes)}</p>` : ''}
         </div>
-        ${obs.notes ? `<p class="insp-sub" style="margin:4px 0 0;">${escapeHTML(obs.notes)}</p>` : ''}
-      </div>
-      <div class="modal-actions">
-        ${hasMedia ? `<button class="btn btn-danger" id="op-remove" style="margin-right:auto;">${isVid ? 'Remove Video' : 'Remove Photo'}</button>` : ''}
-        <button class="btn btn-ghost" id="op-replace">${hasMedia ? 'Replace Media' : 'Attach Photo / Video'}</button>
-        <button class="btn btn-primary" id="m-cancel">Done</button>
-      </div>
-    `, (root) => {
+        <div class="modal-actions" style="flex-wrap:wrap;">
+          <button class="btn btn-danger" id="op-del-pin" style="margin-right:auto;">Delete Pin</button>
+          ${cur ? `<button class="btn btn-ghost" id="op-remove">Remove ${isVid ? 'Video' : 'Photo'}</button>` : ''}
+          <button class="btn btn-ghost" id="op-add-media">+ Add Photo / Video</button>
+          <button class="btn btn-primary" id="m-cancel">Done</button>
+        </div>
+      `;
+
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
-      root.querySelector('#op-replace').addEventListener('click', () => {
+      root.querySelector('#op-del-pin')?.addEventListener('click', async () => {
         closeModal();
-        pickAndAttachObsPhoto(obs);
+        await deleteObsPin(obs.id);
+      });
+      root.querySelector('#op-add-media')?.addEventListener('click', () => {
+        pickAndAttachObsPhoto(obs, (newIdx) => {
+          idx = newIdx;
+          renderBody(root);
+        });
+      });
+      root.querySelectorAll('.obs-gallery-thumb').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          idx = Number(btn.dataset.gidx || 0);
+          renderBody(root);
+        });
       });
       root.querySelector('#op-remove')?.addEventListener('click', async () => {
-        await window.AcrelineStorage?.deleteMediaBlob?.(obs.id);
-        obs.photoSrc = null;
-        obs.photoPath = null;
-        obs.photoThumb = null;
-        obs.photoExt = null;
-        obs.photoDurationSec = null;
-        obs.photoMediaType = null;
+        if (!cur) return;
+        if (cur.blobKey) await window.AcrelineStorage?.deleteMediaBlob?.(cur.blobKey);
+        if (cur.id) await window.AcrelineStorage?.deleteMediaBlob?.(cur.id);
+        list.splice(idx, 1);
+        syncObsLegacyMedia(obs);
         obs.updatedAt = new Date().toISOString();
         await persist();
-        closeModal();
         renderAll();
+        if (idx >= list.length) idx = Math.max(0, list.length - 1);
         toast(isVid ? 'Removed video from pin' : 'Removed photo from pin');
+        if (!list.length) closeModal();
+        else renderBody(root);
       });
-    });
+    };
+
+    openModal(obs.title || 'Field Pin Media', '<div></div>', renderBody);
   }
 
   function openNewObsModal(pt, isGeo = false) {
     const fields = farmFields();
     const matched = !isGeo ? fields.find((f) => f.points?.length >= 3 && window.AcrelineStorage.pointInPolygon(pt, f.points)) : null;
     const cap = currentCapture();
-    let attachedPhoto = null;
-    let attachedVideo = null;
+    let attachedItems = []; // [{ id, isVideo, blob?, src, thumb?, ext, durationSec?, sizeBytes? }]
 
     openModal(isGeo ? 'Drop GPS Observation Pin' : 'Drop Aerial Observation Pin', `
       <div class="form-grid">
@@ -2026,17 +2149,16 @@
         </div>
         <div class="field-group full"><label for="o-notes">Field Notes</label><textarea id="o-notes" class="input" placeholder="What did you spot here?"></textarea></div>
         <div class="field-group full">
-          <label>Ground Photo or Video (Optional · videos up to 50 MB)</label>
+          <label>Ground Photos or Videos (Optional · select multiple · videos up to 50 MB)</label>
           <div class="obs-attach-row">
             <button type="button" class="btn btn-ghost btn-sm" id="o-photo-btn">
               <svg class="ic"><use href="#ic-camera"/></svg>
-              <span>Take / Attach Photo or Video</span>
+              <span>Add Photos / Videos</span>
             </button>
-            <button type="button" class="btn btn-xs btn-ghost" id="o-photo-clear" hidden>Remove</button>
-            <input type="file" id="o-photo-input" accept="image/*,video/*" hidden />
+            <input type="file" id="o-photo-input" accept="image/*,video/*" multiple hidden />
           </div>
           <div id="o-media-badge" class="badge badge-brand" hidden style="margin-top:6px;"></div>
-          <img id="o-photo-prev" class="obs-thumb obs-thumb-lg" hidden alt="Pin media preview" />
+          <div id="o-preview-grid" class="obs-preview-grid" hidden></div>
         </div>
       </div>
       <div class="modal-actions">
@@ -2045,58 +2167,80 @@
       </div>
     `, (root) => {
       const pInput = root.querySelector('#o-photo-input');
-      const pPrev = root.querySelector('#o-photo-prev');
-      const pClear = root.querySelector('#o-photo-clear');
+      const pGrid = root.querySelector('#o-preview-grid');
       const pBadge = root.querySelector('#o-media-badge');
+
+      const renderPreviews = () => {
+        if (!attachedItems.length) {
+          pGrid.hidden = true;
+          pGrid.innerHTML = '';
+          pBadge.hidden = true;
+          return;
+        }
+        pBadge.hidden = false;
+        const vidCount = attachedItems.filter((x) => x.isVideo).length;
+        const imgCount = attachedItems.length - vidCount;
+        const bits = [];
+        if (imgCount) bits.push(`${imgCount} ${imgCount === 1 ? 'photo' : 'photos'}`);
+        if (vidCount) bits.push(`${vidCount} ${vidCount === 1 ? 'video' : 'videos'}`);
+        pBadge.textContent = `${bits.join(' + ')} attached`;
+
+        pGrid.hidden = false;
+        pGrid.innerHTML = attachedItems.map((it, i) => `
+          <div class="obs-preview-item">
+            <img src="${escapeHTML(it.isVideo ? (it.thumb || VIDEO_POSTER_SVG) : it.src)}" alt="Attachment ${i + 1}" />
+            ${it.isVideo ? '<span class="video-badge" style="padding:1px 4px;font-size:8px;"><svg class="ic" style="width:8px;height:8px;"><use href="#ic-play"/></svg></span>' : ''}
+            <button type="button" class="obs-preview-rm" data-idx="${i}" aria-label="Remove">&times;</button>
+          </div>
+        `).join('');
+        pGrid.querySelectorAll('.obs-preview-rm').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            attachedItems.splice(Number(btn.dataset.idx), 1);
+            renderPreviews();
+          });
+        });
+      };
 
       root.querySelector('#o-photo-btn').addEventListener('click', () => pInput.click());
       pInput.addEventListener('change', async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        if (isVideoFile(file)) {
-          pBadge.hidden = false;
-          pBadge.textContent = 'Processing video…';
-          try {
-            attachedVideo = await processVideoFile(file);
-            attachedPhoto = null;
-            pPrev.src = attachedVideo.thumb || VIDEO_POSTER_SVG;
-            pPrev.hidden = false;
-            pClear.hidden = false;
-            const bits = ['Video'];
-            if (attachedVideo.durationSec) bits.push(formatDuration(attachedVideo.durationSec));
-            if (attachedVideo.sizeBytes) bits.push(formatFileMB(attachedVideo.sizeBytes));
-            pBadge.textContent = bits.join(' · ');
-          } catch (err) {
-            attachedVideo = null;
-            pInput.value = '';
-            pBadge.hidden = true;
-            pPrev.hidden = true;
-            pClear.hidden = true;
-            toast(err.message || 'Could not read video');
+        const files = Array.from(e.target.files || []);
+        if (!files.length) return;
+        pBadge.hidden = false;
+        pBadge.textContent = `Processing ${files.length} file${files.length === 1 ? '' : 's'}…`;
+        for (const file of files) {
+          const mid = uid('m');
+          if (isVideoFile(file)) {
+            try {
+              const res = await processVideoFile(file);
+              attachedItems.push({ id: mid, isVideo: true, blob: res.blob, src: res.src, thumb: res.thumb || VIDEO_POSTER_SVG, ext: res.ext, durationSec: res.durationSec });
+            } catch (err) {
+              toast(err.message || `Could not read "${file.name}"`);
+            }
+          } else {
+            try {
+              const src = await compressFieldPhoto(file, 1280);
+              attachedItems.push({ id: mid, isVideo: false, src, thumb: null, ext: 'jpg', durationSec: null });
+            } catch {
+              toast(`Could not read "${file.name}"`);
+            }
           }
-        } else {
-          attachedVideo = null;
-          attachedPhoto = await compressFieldPhoto(file, 1280);
-          pPrev.src = attachedPhoto;
-          pPrev.hidden = false;
-          pClear.hidden = false;
-          pBadge.hidden = true;
         }
-      });
-      pClear.addEventListener('click', () => {
-        attachedPhoto = null;
-        attachedVideo = null;
         pInput.value = '';
-        pPrev.hidden = true;
-        pClear.hidden = true;
-        pBadge.hidden = true;
+        renderPreviews();
       });
 
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
       root.querySelector('#m-save').addEventListener('click', async () => {
         const obsId = uid('obs');
-        if (attachedVideo) {
-          await window.AcrelineStorage.putMediaBlob(obsId, attachedVideo.blob);
+        const media = [];
+        for (const it of attachedItems) {
+          if (it.isVideo) {
+            const blobKey = `${obsId}_${it.id}`;
+            await window.AcrelineStorage.putMediaBlob(blobKey, it.blob);
+            media.push({ id: it.id, blobKey, src: it.src, thumb: it.thumb || VIDEO_POSTER_SVG, ext: it.ext, durationSec: it.durationSec, mediaType: 'video', path: null });
+          } else {
+            media.push({ id: it.id, src: it.src, thumb: null, ext: 'jpg', durationSec: null, mediaType: 'image', path: null });
+          }
         }
         const obs = {
           id: obsId,
@@ -2114,14 +2258,10 @@
           lat: isGeo ? pt[0] : null,
           lon: isGeo ? pt[1] : null,
           notes: root.querySelector('#o-notes').value.trim(),
-          photoSrc: attachedVideo ? attachedVideo.src : attachedPhoto,
-          photoThumb: attachedVideo ? (attachedVideo.thumb || VIDEO_POSTER_SVG) : null,
-          photoExt: attachedVideo ? attachedVideo.ext : null,
-          photoDurationSec: attachedVideo ? attachedVideo.durationSec : null,
-          photoMediaType: attachedVideo ? 'video' : (attachedPhoto ? 'image' : null),
-          photoPath: null,
+          media,
           updatedAt: new Date().toISOString()
         };
+        syncObsLegacyMedia(obs);
         state.data.observations.push(obs);
         state.selectedObsId = obs.id;
         await persist();
@@ -2129,7 +2269,7 @@
         if (isGeo) $('geo-cancel-btn')?.click();
         else activateTool('pan');
         renderAll();
-        toast(attachedVideo ? 'Pin & video saved to map' : attachedPhoto ? 'Pin & photo saved to map' : 'Observation pin added to map');
+        toast(media.length ? `Pin saved with ${media.length} attachment${media.length === 1 ? '' : 's'}` : 'Observation pin added to map');
       });
     });
   }
@@ -2746,7 +2886,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v17</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v18</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}

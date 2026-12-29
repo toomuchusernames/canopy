@@ -277,11 +277,22 @@
   function rowToLlog(r) {
     return { id: r.id, farmId: r.farm_id, herdId: r.herd_id, date: r.date, type: r.type, summary: r.summary, detail: r.detail || '', updatedAt: r.updated_at };
   }
-  const PHOTO_TAG_RE = /\n?\[\[photo:([^\]]+)\]\]\s*$/;
+  const PHOTO_TAG_ALL_RE = /\[\[photo:([^\]]+)\]\]/g;
+  const PHOTO_TAG_STRIP_RE = /(?:\n?\s*\[\[photo:[^\]]+\]\])+/g;
 
   function obsToRow(o, uid) {
-    let notes = (o.notes || '').replace(PHOTO_TAG_RE, '').trim();
-    if (o.photoPath) notes = `${notes}\n[[photo:${o.photoPath}]]`;
+    let notes = (o.notes || '').replace(PHOTO_TAG_STRIP_RE, '').trim();
+    const paths = [];
+    if (Array.isArray(o.media) && o.media.length) {
+      for (const m of o.media) {
+        if (m && m.path && !paths.includes(m.path)) paths.push(m.path);
+      }
+    } else if (o.photoPath) {
+      paths.push(o.photoPath);
+    }
+    if (paths.length) {
+      notes = `${notes}${notes ? '\n' : ''}${paths.map((p) => `[[photo:${p}]]`).join('\n')}`;
+    }
     return {
       id: o.id, user_id: uid, farm_id: o.farmId, capture_id: o.captureId || null, field_id: o.fieldId || null,
       title: o.title, category: o.category, severity: o.severity, status: o.status, date: o.date,
@@ -291,13 +302,25 @@
   }
   function rowToObs(r) {
     const raw = r.notes || '';
-    const m = raw.match(PHOTO_TAG_RE);
-    const photoPath = m ? m[1] : null;
+    const paths = [];
+    let match;
+    PHOTO_TAG_ALL_RE.lastIndex = 0;
+    while ((match = PHOTO_TAG_ALL_RE.exec(raw)) !== null) {
+      const p = match[1].trim();
+      if (p && !paths.includes(p)) paths.push(p);
+    }
+    const media = paths.map((p, idx) => ({
+      id: `m-${idx}`,
+      path: p,
+      mediaType: inferMediaType(p)
+    }));
+    const photoPath = paths[0] || null;
     return {
       id: r.id, farmId: r.farm_id, captureId: r.capture_id, fieldId: r.field_id,
       title: r.title, category: r.category, severity: r.severity, status: r.status, date: r.date,
       x: r.x, y: r.y, lat: r.lat, lon: r.lon,
-      notes: raw.replace(PHOTO_TAG_RE, '').trim(),
+      notes: raw.replace(PHOTO_TAG_STRIP_RE, '').trim(),
+      media,
       photoPath,
       photoMediaType: inferMediaType(photoPath),
       updatedAt: r.updated_at
@@ -426,30 +449,63 @@
       }
     }
 
-    // 1b. Upload any new ground-level observation pin photos or videos into the farm OWNER's private folder
+    // 1b. Upload any new ground-level observation pin photos or videos (supports multiple per pin) into the farm OWNER's private folder
     for (const o of (localState.observations || [])) {
       if (demoFarmIds.has(o.farmId) || viewerFarmIds.has(o.farmId)) continue;
-      if (o.deleted || o.photoPath) continue;
-      const ownerId = o.ownerUserId || farmOwnerById.get(o.farmId) || uid;
-      if (o.photoMediaType === 'video') {
-        const blob = await window.AcrelineStorage?.getMediaBlob?.(o.id);
-        if (blob) {
-          o.ownerUserId = ownerId;
-          const ext = o.photoExt || (blob.type?.includes('quicktime') ? 'mov' : blob.type?.includes('webm') ? 'webm' : 'mp4');
-          const path = `${ownerId}/${o.farmId}/obs/${o.id}.${ext}`;
-          try {
-            await uploadMediaBlob(path, blob, blob.type || 'video/mp4');
-            o.photoPath = path;
-          } catch (e) { console.warn('Pin video sync skipped:', e); }
+      if (o.deleted) continue;
+      if (!Array.isArray(o.media)) {
+        if (o.photoSrc || o.photoPath || o.photoThumb) {
+          o.media = [{
+            id: o.id,
+            blobKey: o.id,
+            src: o.photoSrc || null,
+            thumb: o.photoThumb || null,
+            path: o.photoPath || null,
+            mediaType: o.photoMediaType || inferMediaType(o.photoPath),
+            ext: o.photoExt || null,
+            durationSec: o.photoDurationSec ?? null
+          }];
+        } else {
+          o.media = [];
         }
-      } else if (o.photoSrc && o.photoSrc.startsWith('data:image/')) {
-        o.ownerUserId = ownerId;
-        const path = `${ownerId}/${o.farmId}/obs/${o.id}.jpg`;
-        try {
-          const blob = dataUrlToBlob(o.photoSrc);
-          await uploadMediaBlob(path, blob, 'image/jpeg');
-          o.photoPath = path;
-        } catch (e) { console.warn('Pin photo sync skipped:', e); }
+      }
+      const ownerId = o.ownerUserId || farmOwnerById.get(o.farmId) || uid;
+      for (let i = 0; i < o.media.length; i++) {
+        const m = o.media[i];
+        if (!m || m.path) continue;
+        const itemId = m.id || `m${i}`;
+        if (m.mediaType === 'video') {
+          const blob = (await window.AcrelineStorage?.getMediaBlob?.(m.blobKey || itemId))
+            || (await window.AcrelineStorage?.getMediaBlob?.(o.id));
+          if (blob) {
+            o.ownerUserId = ownerId;
+            const ext = m.ext || (blob.type?.includes('quicktime') ? 'mov' : blob.type?.includes('webm') ? 'webm' : 'mp4');
+            const path = itemId === o.id
+              ? `${ownerId}/${o.farmId}/obs/${o.id}.${ext}`
+              : `${ownerId}/${o.farmId}/obs/${o.id}_${itemId}.${ext}`;
+            try {
+              await uploadMediaBlob(path, blob, blob.type || 'video/mp4');
+              m.path = path;
+              m.mediaType = 'video';
+            } catch (e) { console.warn('Pin video sync skipped:', e); }
+          }
+        } else if (m.src && m.src.startsWith('data:image/')) {
+          o.ownerUserId = ownerId;
+          const path = itemId === o.id
+            ? `${ownerId}/${o.farmId}/obs/${o.id}.jpg`
+            : `${ownerId}/${o.farmId}/obs/${o.id}_${itemId}.jpg`;
+          try {
+            const blob = dataUrlToBlob(m.src);
+            await uploadMediaBlob(path, blob, 'image/jpeg');
+            m.path = path;
+            m.mediaType = 'image';
+          } catch (e) { console.warn('Pin photo sync skipped:', e); }
+        }
+      }
+      const first = o.media[0] || null;
+      o.photoPath = o.media.find((x) => x.path)?.path || null;
+      if (first) {
+        o.photoMediaType = first.mediaType || inferMediaType(first.path);
       }
     }
 
@@ -508,6 +564,28 @@
           const memRole = roleByFarmKey.get(`${r.user_id}|${incoming.id}`);
           incoming.shareRole = r.user_id === uid ? 'owner' : (memRole || existing?.shareRole || null);
         }
+        const signObsMedia = async (obsObj) => {
+          if (!obsObj) return;
+          if (!Array.isArray(obsObj.media)) obsObj.media = [];
+          for (const m of obsObj.media) {
+            if (m && m.path && !m.src) {
+              const url = await signedCaptureUrl(m.path);
+              if (url) m.src = url;
+            }
+          }
+          if (!obsObj.media.length && obsObj.photoPath && !obsObj.photoSrc) {
+            const url = await signedCaptureUrl(obsObj.photoPath);
+            if (url) {
+              obsObj.photoSrc = url;
+              obsObj.media.push({ id: 'm-0', path: obsObj.photoPath, src: url, mediaType: inferMediaType(obsObj.photoPath) });
+            }
+          }
+          if (obsObj.media[0]) {
+            obsObj.photoPath = obsObj.media[0].path || obsObj.photoPath || null;
+            obsObj.photoSrc = obsObj.media[0].src || obsObj.photoSrc || null;
+            obsObj.photoMediaType = obsObj.media[0].mediaType || inferMediaType(obsObj.photoPath);
+          }
+        };
         if (!existing) {
           if (def.key === 'captures' && incoming.storagePath) {
             const url = await signedCaptureUrl(incoming.storagePath);
@@ -516,9 +594,8 @@
               if (incoming.mediaType !== 'video') incoming.thumb = url;
             }
           }
-          if (def.key === 'observations' && incoming.photoPath) {
-            const url = await signedCaptureUrl(incoming.photoPath);
-            if (url) incoming.photoSrc = url;
+          if (def.key === 'observations') {
+            await signObsMedia(incoming);
           }
           byId.set(incoming.id, incoming);
         } else {
@@ -540,15 +617,22 @@
               }
             }
             if (def.key === 'observations') {
-              if (existing.photoSrc && !incoming.photoSrc) incoming.photoSrc = existing.photoSrc;
-              if (existing.photoThumb && !incoming.photoThumb) incoming.photoThumb = existing.photoThumb;
-              if (existing.photoExt && !incoming.photoExt) incoming.photoExt = existing.photoExt;
-              if (existing.photoDurationSec != null && incoming.photoDurationSec == null) incoming.photoDurationSec = existing.photoDurationSec;
-              if (existing.photoMediaType && !incoming.photoMediaType) incoming.photoMediaType = existing.photoMediaType;
-              if (incoming.photoPath && !incoming.photoSrc) {
-                const url = await signedCaptureUrl(incoming.photoPath);
-                if (url) incoming.photoSrc = url;
+              // Merge local thumbnails / object URLs by path when present
+              const prevByPath = new Map();
+              for (const pm of (existing.media || [])) {
+                if (pm && pm.path) prevByPath.set(pm.path, pm);
               }
+              for (const nm of (incoming.media || [])) {
+                const prev = nm.path ? prevByPath.get(nm.path) : null;
+                if (prev) {
+                  if (prev.src && !nm.src) nm.src = prev.src;
+                  if (prev.thumb && !nm.thumb) nm.thumb = prev.thumb;
+                  if (prev.ext && !nm.ext) nm.ext = prev.ext;
+                  if (prev.durationSec != null && nm.durationSec == null) nm.durationSec = prev.durationSec;
+                  if (prev.blobKey && !nm.blobKey) nm.blobKey = prev.blobKey;
+                }
+              }
+              await signObsMedia(incoming);
             }
             byId.set(incoming.id, incoming);
           } else if (def.key === 'captures' && incoming.storagePath && !existing.src) {
@@ -559,13 +643,11 @@
               if (incoming.mediaType === 'video') existing.mediaType = 'video';
               else if (!existing.thumb) existing.thumb = url;
             }
-          } else if (def.key === 'observations' && incoming.photoPath && !existing.photoSrc) {
-            const url = await signedCaptureUrl(incoming.photoPath);
-            if (url) {
-              existing.photoPath = incoming.photoPath;
-              existing.photoSrc = url;
-              if (incoming.photoMediaType === 'video') existing.photoMediaType = 'video';
+          } else if (def.key === 'observations') {
+            if ((!existing.media || !existing.media.length) && incoming.media?.length) {
+              existing.media = incoming.media;
             }
+            await signObsMedia(existing);
           }
         }
       }
@@ -659,7 +741,12 @@
       if (c.farmId === farmId && !c.deleted && c.storagePath) paths.add(c.storagePath);
     }
     for (const o of (localState?.observations || [])) {
-      if (o.farmId === farmId && !o.deleted && o.photoPath) paths.add(o.photoPath);
+      if (o.farmId === farmId && !o.deleted) {
+        if (Array.isArray(o.media)) {
+          for (const m of o.media) { if (m?.path) paths.add(m.path); }
+        }
+        if (o.photoPath) paths.add(o.photoPath);
+      }
     }
     for (const p of paths) {
       const url = await signedCaptureUrl(p, THIRTY_DAYS);
@@ -742,7 +829,16 @@
     });
     const observations = (data.observations || []).map((r) => {
       const o = rowToObs(r);
-      if (o.photoPath && mediaUrls[o.photoPath]) {
+      if (Array.isArray(o.media)) {
+        for (const m of o.media) {
+          if (m?.path && mediaUrls[m.path]) m.src = mediaUrls[m.path];
+        }
+        if (o.media[0]) {
+          o.photoSrc = o.media[0].src || null;
+          o.photoPath = o.media[0].path || null;
+          o.photoMediaType = o.media[0].mediaType || inferMediaType(o.photoPath);
+        }
+      } else if (o.photoPath && mediaUrls[o.photoPath]) {
         o.photoSrc = mediaUrls[o.photoPath];
       }
       return o;

@@ -2560,6 +2560,8 @@ body.is-readonly #align-upload,
 body.is-readonly #align-reset,
 body.is-readonly #op-remove,
 body.is-readonly #op-replace,
+body.is-readonly #op-del-pin,
+body.is-readonly #op-add-media,
 body.is-readonly .cap-del-btn,
 body.is-readonly .fld-reshape-btn,
 body.is-readonly .fld-edit-btn,
@@ -2569,6 +2571,7 @@ body.is-readonly .del-clog-btn,
 body.is-readonly .del-task-btn,
 body.is-readonly .obs-toggle-btn,
 body.is-readonly .obs-add-photo-btn,
+body.is-readonly .obs-del-btn,
 body.is-readonly .obs-res-btn,
 body.is-readonly .herd-edit-btn,
 body.is-readonly .herd-move-btn,
@@ -2582,5 +2585,102 @@ body.is-readonly.is-share-link #btn-studio,
 body.is-readonly.is-share-link .farm-switcher-wrap {
   display: none !important;
 }
+
+/* ==================== MULTI-PHOTO PIN GALLERY ==================== */
+.obs-media-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.obs-media-strip .obs-media-wrap {
+  margin-top: 0;
+}
+
+.obs-media-strip .obs-thumb {
+  width: 58px;
+  height: 46px;
+  object-fit: cover;
+  border-radius: 7px;
+  display: block;
+}
+
+.obs-media-strip .obs-thumb-lg {
+  width: 72px;
+  height: 54px;
+}
+
+.obs-preview-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.obs-preview-item {
+  position: relative;
+  width: 74px;
+  height: 58px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #141a15;
+}
+
+.obs-preview-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.obs-preview-rm {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(20, 26, 21, 0.85);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.obs-gallery-thumbs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 6px 0 2px;
+}
+
+.obs-gallery-thumb {
+  position: relative;
+  flex: 0 0 64px;
+  height: 48px;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  padding: 0;
+  background: #141a15;
+  cursor: pointer;
+}
+
+.obs-gallery-thumb.active {
+  border-color: var(--brand);
+}
+
+.obs-gallery-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 
 
