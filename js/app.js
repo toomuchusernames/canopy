@@ -704,7 +704,7 @@
         tag = f.shareRole === 'viewer' ? ' · View only' : ' · Shared';
       }
       return `<option value="${escapeHTML(f.id)}" ${f.id === state.data.activeFarmId ? 'selected' : ''}>${escapeHTML(f.name + tag)}</option>`;
-    }).join('') + (state.sharedLinkMode ? '' : `<option value="__new__">+ New Farm…</option>`);
+    }).join('') + (state.sharedLinkMode ? '' : `${isCurrentFarmReadOnly() ? '' : '<option value="__edit__">✎ Rename / Edit Farm…</option>'}<option value="__new__">+ New Farm…</option>`);
 
     const farm = activeFarm();
     const caps = farmCaptures();
@@ -2669,6 +2669,67 @@
     });
   }
 
+  function openEditFarmModal(farm) {
+    if (!farm) return;
+    if (isCurrentFarmReadOnly()) {
+      toast('View-only farm — cannot rename');
+      return;
+    }
+    const sess = window.AcrelineCloud?.getSession?.();
+    const myUid = sess?.user?.id || null;
+    const isOwnerOrPhoto = !farm.ownerUserId || !myUid || farm.ownerUserId === myUid || isPhotographer();
+    const liveCount = state.data.farms.filter((f) => !f.deleted).length;
+    const canDelete = !farm.isDemo && isOwnerOrPhoto && liveCount > 1;
+    let confirmDel = false;
+
+    openModal('Rename / Edit Farm', `
+      <div class="form-grid">
+        <div class="field-group full"><label for="ef-name">Farm Name</label><input id="ef-name" class="input" value="${escapeHTML(farm.name || '')}" placeholder="e.g. Ridgeview Acres" /></div>
+        <div class="field-group full"><label for="ef-loc">Location (Optional)</label><input id="ef-loc" class="input" value="${escapeHTML(farm.location || '')}" placeholder="e.g. Salem, OR" /></div>
+        <div class="field-group full"><label for="ef-notes">Farm Notes</label><textarea id="ef-notes" class="input" placeholder="Acreage notes, gate codes, reminders…">${escapeHTML(farm.notes || '')}</textarea></div>
+      </div>
+      <div class="modal-actions" style="flex-wrap:wrap;">
+        ${canDelete ? `<button class="btn btn-danger" id="ef-del" style="margin-right:auto;">Delete Farm</button>` : ''}
+        <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+        <button class="btn btn-primary" id="m-save">Save Changes</button>
+      </div>
+    `, (root) => {
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      const delBtn = root.querySelector('#ef-del');
+      delBtn?.addEventListener('click', async () => {
+        if (!confirmDel) {
+          confirmDel = true;
+          delBtn.textContent = 'Tap again to delete';
+          return;
+        }
+        const fid = farm.id;
+        await softDeleteItem('farms', 'farms', fid);
+        const nextFarm = state.data.farms.find((f) => !f.deleted);
+        if (nextFarm) state.data.activeFarmId = nextFarm.id;
+        const caps = farmCaptures();
+        state.primaryCaptureId = caps[0]?.id || '';
+        state.compareCaptureId = caps[caps.length - 1]?.id || '';
+        state.selectedFieldId = farmFields()[0]?.id || null;
+        await persist();
+        closeModal();
+        renderAll();
+        toast('Farm deleted');
+      });
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        const nextName = root.querySelector('#ef-name').value.trim();
+        if (!nextName) { toast('Enter a farm name'); return; }
+        farm.name = nextName;
+        farm.location = root.querySelector('#ef-loc').value.trim();
+        farm.notes = root.querySelector('#ef-notes').value.trim();
+        farm.updatedAt = new Date().toISOString();
+        await persist();
+        closeModal();
+        renderAll();
+        toast(`Renamed farm to "${nextName}"`);
+      });
+    });
+  }
+
   function openNewFarmModal(targetOwnerUserId) {
     const sub = state.sub;
     const realFarmCount = state.data.farms.filter((f) => !f.isDemo).length;
@@ -3072,7 +3133,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v20</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v21</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
@@ -3447,8 +3508,9 @@
         <div><strong>Mac / Windows / Chromebook</strong><span>Click the install icon in the browser address bar to run Canopy in its own desktop window.</span></div>
       </div>
       <div class="field-group" style="padding-top:8px;border-top:1px solid var(--border);">
-        <label>Data Backup &amp; Storage (Saved Offline in IndexedDB)</label>
+        <label>Active Farm &amp; Data Backup</label>
         <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          ${isCurrentFarmReadOnly() ? '' : '<button class="btn btn-primary btn-sm" id="opt-edit-farm">Rename / Edit Farm</button>'}
           <button class="btn btn-ghost btn-sm" id="opt-export"><svg class="ic"><use href="#ic-download"/></svg>Export JSON Backup</button>
           <button class="btn btn-ghost btn-sm" id="opt-import">Restore Backup</button>
           <button class="btn btn-danger btn-sm" id="opt-reset">Reset Demo Data</button>
@@ -3456,6 +3518,10 @@
         </div>
       </div>
     `, (root) => {
+      root.querySelector('#opt-edit-farm')?.addEventListener('click', () => {
+        closeModal();
+        openEditFarmModal(activeFarm());
+      });
       root.querySelector('#pwa-install-now')?.addEventListener('click', async () => {
         if (!state.deferredInstallPrompt) return;
         state.deferredInstallPrompt.prompt();
@@ -3710,6 +3776,11 @@
 
     // Farm selector
     $('farm-select').addEventListener('change', async (e) => {
+      if (e.target.value === '__edit__') {
+        e.target.value = state.data.activeFarmId;
+        openEditFarmModal(activeFarm());
+        return;
+      }
       if (e.target.value === '__new__') {
         e.target.value = state.data.activeFarmId;
         openNewFarmModal();
