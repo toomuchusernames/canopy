@@ -551,7 +551,14 @@
 
       // 3. Observation pins
       if (this.showPins && observations && observations.length) {
-        const sevColor = { urgent: '#B43F32', watch: '#C47B2B', healthy: '#287549' };
+        const sevColor = {
+          critical: '#7F1D1D',
+          urgent: '#B43F32',
+          moderate: '#C95B1A',
+          watch: '#C47B2B',
+          low: '#2B6EA6',
+          healthy: '#287549'
+        };
         const canDrag = interactive && !this.currentState.readOnly && this.tool === 'pan';
         for (const obs of observations) {
           if (typeof obs.x !== 'number' || typeof obs.y !== 'number') continue;

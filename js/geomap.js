@@ -342,7 +342,14 @@
       if (!this.pinGroup) return;
       this.pinGroup.clearLayers();
       if (!this.showPins) return;
-      const sevColor = { urgent: '#B43F32', watch: '#C47B2B', healthy: '#287549' };
+      const sevColor = {
+        critical: '#7F1D1D',
+        urgent: '#B43F32',
+        moderate: '#C95B1A',
+        watch: '#C47B2B',
+        low: '#2B6EA6',
+        healthy: '#287549'
+      };
 
       for (const h of (this.currentState.livestock || [])) {
         if (h.lat == null || h.lon == null) continue;

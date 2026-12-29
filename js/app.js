@@ -564,17 +564,61 @@
     return item;
   }
 
+  const PIN_CATEGORY_GROUPS = [
+    { label: 'Land & Water', items: ['Irrigation', 'Drainage', 'Water / Pond / Well', 'Flooding / Standing Water', 'Soil / Erosion', 'Road / Access / Culvert'] },
+    { label: 'Crops & Forage', items: ['Crop Health', 'Pest / Disease', 'Weeds / Invasive Plants', 'Fertility / Nutrient', 'Planting / Emergence', 'Hay / Forage', 'Harvest'] },
+    { label: 'Livestock & Pasture', items: ['Livestock', 'Pasture / Grazing', 'Health / Vet Check', 'Feed / Mineral', 'Predator / Wildlife'] },
+    { label: 'Infrastructure & Equipment', items: ['Fence / Gate', 'Building / Barn', 'Equipment / Machinery', 'Power / Solar / Utility', 'Fuel / Chemical Storage'] },
+    { label: 'Weather & General', items: ['Storm / Wind Damage', 'Drought / Heat Stress', 'Freeze / Frost Damage', 'Tree / Brush / Clearing', 'Safety / Hazard', 'General Note'] }
+  ];
+
+  const PIN_SEVERITIES = [
+    { value: 'critical', label: 'Critical', hint: 'Immediate action / hazard' },
+    { value: 'urgent', label: 'Urgent', hint: 'Fix today' },
+    { value: 'moderate', label: 'Moderate', hint: 'Address this week' },
+    { value: 'watch', label: 'Watch', hint: 'Keep an eye on it' },
+    { value: 'low', label: 'Low / Minor', hint: 'Routine upkeep' },
+    { value: 'healthy', label: 'Info / OK', hint: 'Good condition / note' }
+  ];
+
+  function severityLabel(sev) {
+    const found = PIN_SEVERITIES.find((s) => s.value === sev);
+    return found ? found.label : (sev ? sev.charAt(0).toUpperCase() + sev.slice(1) : 'Note');
+  }
+
+  function obsCategoryOptionsHTML(selected) {
+    const flat = new Set(PIN_CATEGORY_GROUPS.flatMap((g) => g.items));
+    const legacyOpt = (selected && !flat.has(selected))
+      ? `<option value="${escapeHTML(selected)}" selected>${escapeHTML(selected)}</option>`
+      : '';
+    return legacyOpt + PIN_CATEGORY_GROUPS.map((g) => `
+      <optgroup label="${escapeHTML(g.label)}">
+        ${g.items.map((item) => `<option value="${escapeHTML(item)}" ${item === selected ? 'selected' : ''}>${escapeHTML(item)}</option>`).join('')}
+      </optgroup>
+    `).join('');
+  }
+
+  function obsSeverityOptionsHTML(selected) {
+    const target = selected || 'watch';
+    return PIN_SEVERITIES.map((s) =>
+      `<option value="${escapeHTML(s.value)}" ${s.value === target ? 'selected' : ''}>${escapeHTML(s.label)} — ${escapeHTML(s.hint)}</option>`
+    ).join('');
+  }
+
   function statusBadge(status, labelOverride) {
     const mapCls = {
-      healthy: 'badge-healthy',
-      watch: 'badge-watch',
+      critical: 'badge-critical',
       urgent: 'badge-urgent',
+      moderate: 'badge-moderate',
+      watch: 'badge-watch',
+      low: 'badge-low',
+      healthy: 'badge-healthy',
       water: 'badge-water',
       open: 'badge-watch',
       resolved: 'badge-neutral'
     };
     const cls = mapCls[status] || 'badge-neutral';
-    const text = labelOverride || (status ? status.charAt(0).toUpperCase() + status.slice(1) : 'Note');
+    const text = labelOverride || (status ? severityLabel(status) : 'Note');
     return `<span class="badge ${cls}">${escapeHTML(text)}</span>`;
   }
 
@@ -865,7 +909,7 @@
                 ${renderObsMediaStrip(o, false)}
               </div>
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
-                ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : o.severity)}
+                ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : severityLabel(o.severity))}
                 <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">+ Media</button>
                 <div style="display:flex;gap:4px;">
                   <button class="btn btn-xs btn-ghost obs-toggle-btn" data-oid="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
@@ -1308,7 +1352,7 @@
             <div class="record-title">${escapeHTML(o.title)}</div>
             <p class="record-desc">${escapeHTML(o.notes)}</p>
             <div class="record-meta">
-              ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : o.severity)}
+              ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : severityLabel(o.severity))}
               <span>${escapeHTML(o.category)}</span>
               ${fld ? `<span>· ${escapeHTML(fld.name)}</span>` : ''}
               <span class="mono">· ${escapeHTML(fmtDate(o.date))}</span>
@@ -2080,10 +2124,20 @@
         ${thumbsHTML}
         <div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">
-            ${statusBadge(obs.status === 'resolved' ? 'resolved' : obs.severity, obs.status === 'resolved' ? 'Resolved' : obs.severity)}
+            ${statusBadge(obs.status === 'resolved' ? 'resolved' : obs.severity, obs.status === 'resolved' ? 'Resolved' : severityLabel(obs.severity))}
             <span class="insp-sub" style="margin:0;">${escapeHTML(obs.category)} · ${escapeHTML(fmtDate(obs.date))}${list.length ? ` · ${idx + 1}/${list.length}` : ''}${durLabel ? ` · ${escapeHTML(durLabel)}` : ''}</span>
           </div>
           ${obs.notes ? `<p class="insp-sub" style="margin:4px 0 0;">${escapeHTML(obs.notes)}</p>` : ''}
+          ${isCurrentFarmReadOnly() ? '' : `
+            <div class="form-grid" style="margin-top:8px;">
+              <div class="field-group"><label for="op-cat">Category</label>
+                <select id="op-cat" class="input">${obsCategoryOptionsHTML(obs.category)}</select>
+              </div>
+              <div class="field-group"><label for="op-sev">Severity</label>
+                <select id="op-sev" class="input">${obsSeverityOptionsHTML(obs.severity)}</select>
+              </div>
+            </div>
+          `}
         </div>
         <div class="modal-actions" style="flex-wrap:wrap;">
           <button class="btn btn-danger" id="op-del-pin" style="margin-right:auto;">Delete Pin</button>
@@ -2094,6 +2148,22 @@
       `;
 
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#op-cat')?.addEventListener('change', async (e) => {
+        obs.category = e.target.value;
+        obs.updatedAt = new Date().toISOString();
+        await persist();
+        renderAll();
+        renderBody(root);
+        toast(`Category set to ${obs.category}`);
+      });
+      root.querySelector('#op-sev')?.addEventListener('change', async (e) => {
+        obs.severity = e.target.value;
+        obs.updatedAt = new Date().toISOString();
+        await persist();
+        renderAll();
+        renderBody(root);
+        toast(`Severity set to ${severityLabel(obs.severity)}`);
+      });
       root.querySelector('#op-del-pin')?.addEventListener('click', async () => {
         closeModal();
         await deleteObsPin(obs.id);
@@ -2139,10 +2209,10 @@
       <div class="form-grid">
         <div class="field-group full"><label for="o-title">Observation Title</label><input id="o-title" class="input" placeholder="e.g. Leaky valve or broken fence" /></div>
         <div class="field-group"><label for="o-cat">Category</label>
-          <select id="o-cat" class="input"><option>Irrigation</option><option>Drainage</option><option>Pest / Disease</option><option>Livestock</option><option>Fence / Gate</option><option>Harvest</option><option>Water</option></select>
+          <select id="o-cat" class="input">${obsCategoryOptionsHTML('Irrigation')}</select>
         </div>
         <div class="field-group"><label for="o-sev">Severity</label>
-          <select id="o-sev" class="input"><option value="watch">Watch</option><option value="urgent">Urgent</option><option value="healthy">Info / OK</option></select>
+          <select id="o-sev" class="input">${obsSeverityOptionsHTML('watch')}</select>
         </div>
         <div class="field-group full"><label for="o-field">Linked Field</label>
           <select id="o-field" class="input"><option value="">General Farm</option>${fields.map((f) => `<option value="${escapeHTML(f.id)}" ${f.id === matched?.id ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('')}</select>
@@ -2886,7 +2956,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v18</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v19</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}

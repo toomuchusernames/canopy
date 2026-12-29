@@ -1311,6 +1311,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .badge-healthy { background: var(--healthy-soft); color: var(--healthy); }
 .badge-watch { background: var(--watch-soft); color: var(--watch); }
 .badge-urgent { background: var(--urgent-soft); color: var(--urgent); }
+.badge-critical { background: rgba(127, 29, 29, 0.16); color: #7F1D1D; }
+.badge-moderate { background: rgba(201, 91, 26, 0.15); color: #B84F14; }
+.badge-low { background: rgba(43, 110, 166, 0.14); color: #245E90; }
 .badge-water { background: var(--water-soft); color: var(--water); }
 .badge-neutral { background: var(--bg-elev); color: var(--ink-2); }
 .badge-brand { background: var(--brand-soft); color: var(--brand); }
