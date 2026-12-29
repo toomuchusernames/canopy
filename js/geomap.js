@@ -1,6 +1,8 @@
-/* Real satellite GPS map engine powered by locally bundled Leaflet 1.9.4 (Esri World Imagery + OSM + Live GPS + Drone Overlay) */
+/* Real satellite GPS map engine powered by locally bundled Leaflet 1.9.4 (Esri World Imagery + Clarity + USGS + OSM + Live GPS + Drone Overlay) */
 (function () {
   const SAT_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+  const CLARITY_URL = 'https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+  const USGS_URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
   const SAT_LABELS_URL = 'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
   const OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
@@ -77,10 +79,22 @@
       });
 
       this.layers.sat = L.tileLayer(SAT_URL, {
+        maxNativeZoom: 19,
         maxZoom: 20,
         attribution: 'Imagery © Esri'
       });
+      this.layers.clarity = L.tileLayer(CLARITY_URL, {
+        maxNativeZoom: 19,
+        maxZoom: 20,
+        attribution: 'Imagery © Esri Clarity'
+      });
+      this.layers.usgs = L.tileLayer(USGS_URL, {
+        maxNativeZoom: 16,
+        maxZoom: 20,
+        attribution: 'Imagery © USGS National Map'
+      });
       this.layers.labels = L.tileLayer(SAT_LABELS_URL, {
+        maxNativeZoom: 19,
         maxZoom: 20,
         opacity: 0.72
       });
@@ -117,15 +131,26 @@
 
     setBasemap(mode) {
       this.ensureInit();
-      this.basemap = mode;
+      const valid = (mode === 'clarity' || mode === 'usgs' || mode === 'osm') ? mode : 'satellite';
+      this.basemap = valid;
       if (!this.map) return;
-      if (mode === 'osm') {
-        if (this.map.hasLayer(this.layers.sat)) this.map.removeLayer(this.layers.sat);
+      const baseKeys = ['sat', 'clarity', 'usgs', 'osm'];
+      const targetKey = valid === 'satellite' ? 'sat' : valid;
+      baseKeys.forEach((k) => {
+        if (k !== targetKey && this.layers[k] && this.map.hasLayer(this.layers[k])) {
+          this.map.removeLayer(this.layers[k]);
+        }
+      });
+      const targetLayer = this.layers[targetKey];
+      if (targetLayer && !this.map.hasLayer(targetLayer)) {
+        targetLayer.addTo(this.map);
+      }
+      if (targetLayer && typeof targetLayer.bringToBack === 'function') {
+        targetLayer.bringToBack();
+      }
+      if (valid === 'osm') {
         if (this.map.hasLayer(this.layers.labels)) this.map.removeLayer(this.layers.labels);
-        if (!this.map.hasLayer(this.layers.osm)) this.layers.osm.addTo(this.map);
       } else {
-        if (this.map.hasLayer(this.layers.osm)) this.map.removeLayer(this.layers.osm);
-        if (!this.map.hasLayer(this.layers.sat)) this.layers.sat.addTo(this.map);
         if (!this.map.hasLayer(this.layers.labels)) this.layers.labels.addTo(this.map);
       }
     }

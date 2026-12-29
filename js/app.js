@@ -28,6 +28,30 @@
     return activeFarm()?.mapType === 'satellite';
   }
 
+  function getFarmBasemap(farmId) {
+    if (!farmId) return 'satellite';
+    try {
+      const mapPrefs = JSON.parse(localStorage.getItem('canopy_basemaps') || '{}');
+      const v = mapPrefs[farmId];
+      return (v === 'clarity' || v === 'usgs' || v === 'osm') ? v : 'satellite';
+    } catch { return 'satellite'; }
+  }
+
+  function saveFarmBasemap(farmId, mode) {
+    if (!farmId) return;
+    try {
+      const mapPrefs = JSON.parse(localStorage.getItem('canopy_basemaps') || '{}');
+      mapPrefs[farmId] = mode;
+      localStorage.setItem('canopy_basemaps', JSON.stringify(mapPrefs));
+    } catch { /* ignore quota/private mode errors */ }
+  }
+
+  function syncBasemapButtons(mode) {
+    document.querySelectorAll('[data-basemap]').forEach((x) => {
+      x.classList.toggle('active', x.dataset.basemap === mode);
+    });
+  }
+
   function isCurrentFarmReadOnly() {
     if (state.sharedLinkMode) return true;
     const farm = activeFarm();
@@ -749,6 +773,9 @@
 
     if (geo && geoMap) {
       geoMap.updateData(payload);
+      const bm = getFarmBasemap(farm.id);
+      if (geoMap.basemap !== bm) geoMap.setBasemap(bm);
+      syncBasemapButtons(bm);
       geoMap.invalidate();
       const bar = $('geo-drone-bar');
       if (bar) bar.hidden = !(pCap && pCap.src && !isVideoMedia(pCap, false) && geoMap.showDroneOverlay);
@@ -3213,7 +3240,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v22</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v23</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
@@ -4046,8 +4073,11 @@
     // Satellite GPS map controls
     document.querySelectorAll('[data-basemap]').forEach((b) => {
       b.addEventListener('click', () => {
-        document.querySelectorAll('[data-basemap]').forEach((x) => x.classList.toggle('active', x === b));
-        geoMap?.setBasemap(b.dataset.basemap);
+        const mode = b.dataset.basemap;
+        syncBasemapButtons(mode);
+        geoMap?.setBasemap(mode);
+        const f = activeFarm();
+        if (f?.id) saveFarmBasemap(f.id, mode);
       });
     });
     $('btn-geo-zoom-in').addEventListener('click', () => geoMap?.zoomIn());

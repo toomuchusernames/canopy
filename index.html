@@ -324,14 +324,16 @@
               </div>
             </div>
 
-            <!-- Real Satellite GPS Map Stage (Leaflet + Esri World Imagery / OSM) -->
+            <!-- Real Satellite GPS Map Stage (Leaflet + Esri / Clarity / USGS / OSM) -->
             <div class="geo-stage" id="geo-stage" hidden>
               <div id="geo-map" class="geo-map" aria-label="Satellite GPS farm map"></div>
 
               <div class="map-toolbar-top">
                 <div class="segmented" role="group" aria-label="Map basemap style">
-                  <button class="seg-btn active" data-basemap="satellite">Satellite</button>
-                  <button class="seg-btn" data-basemap="osm">Streets</button>
+                  <button class="seg-btn active" data-basemap="satellite" title="Esri World Imagery">Esri</button>
+                  <button class="seg-btn" data-basemap="clarity" title="Esri Clarity (alternate/sharper capture)">Clarity</button>
+                  <button class="seg-btn" data-basemap="usgs" title="USGS National Map aerial imagery (US)">USGS</button>
+                  <button class="seg-btn" data-basemap="osm" title="OpenStreetMap streets">Streets</button>
                 </div>
                 <div class="map-chip-row">
                   <button class="map-pill active" id="btn-geo-drone" aria-pressed="true" title="Toggle drone photo overlay on satellite map">
