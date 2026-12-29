@@ -241,51 +241,52 @@
   }
 
   function activeFarm() {
-    return state.data.farms.find((f) => f.id === state.data.activeFarmId) || state.data.farms[0];
+    const live = state.data.farms.filter((f) => !f.deleted);
+    return live.find((f) => f.id === state.data.activeFarmId) || live[0] || state.data.farms[0];
   }
 
   function farmCaptures() {
     const fid = activeFarm()?.id;
     return state.data.captures
-      .filter((c) => c.farmId === fid)
+      .filter((c) => c.farmId === fid && !c.deleted)
       .sort((a, b) => a.date.localeCompare(b.date));
   }
 
   function farmFields() {
     const fid = activeFarm()?.id;
-    return state.data.fields.filter((f) => f.farmId === fid);
+    return state.data.fields.filter((f) => f.farmId === fid && !f.deleted);
   }
 
   function farmObs() {
     const fid = activeFarm()?.id;
     return state.data.observations
-      .filter((o) => o.farmId === fid)
+      .filter((o) => o.farmId === fid && !o.deleted)
       .sort((a, b) => b.date.localeCompare(a.date));
   }
 
   function farmHerds() {
     const fid = activeFarm()?.id;
-    return state.data.livestock.filter((h) => h.farmId === fid);
+    return state.data.livestock.filter((h) => h.farmId === fid && !h.deleted);
   }
 
   function farmLivestockLogs() {
     const fid = activeFarm()?.id;
     return state.data.livestockLogs
-      .filter((l) => l.farmId === fid)
+      .filter((l) => l.farmId === fid && !l.deleted)
       .sort((a, b) => b.date.localeCompare(a.date));
   }
 
   function farmCropLogs() {
     const fid = activeFarm()?.id;
     return state.data.cropLogs
-      .filter((l) => l.farmId === fid)
+      .filter((l) => l.farmId === fid && !l.deleted)
       .sort((a, b) => b.date.localeCompare(a.date));
   }
 
   function farmTasks() {
     const fid = activeFarm()?.id;
     return state.data.tasks
-      .filter((t) => t.farmId === fid)
+      .filter((t) => t.farmId === fid && !t.deleted)
       .sort((a, b) => Number(a.done) - Number(b.done) || (a.due || '').localeCompare(b.due || ''));
   }
 
@@ -378,6 +379,9 @@
     }
   }
 
+  let syncInFlight = false;
+  let syncPending = false;
+
   async function runCloudSync(manual = false) {
     if (!window.AcrelineCloud?.isConfigured() || !window.AcrelineCloud?.getSession()) {
       updateSyncBadge('local', 'Local');
@@ -387,6 +391,11 @@
       updateSyncBadge('local', 'Offline');
       return;
     }
+    if (syncInFlight) {
+      syncPending = true;
+      return;
+    }
+    syncInFlight = true;
     updateSyncBadge('syncing', 'Syncing…');
     try {
       await refreshProfileAndClients();
@@ -404,6 +413,12 @@
       state.lastSyncError = err.message || 'Cloud sync failed';
       updateSyncBadge('local', 'Sync Error');
       if (manual) toast(state.lastSyncError);
+    } finally {
+      syncInFlight = false;
+      if (syncPending) {
+        syncPending = false;
+        scheduleAutoSync();
+      }
     }
   }
 
@@ -500,7 +515,7 @@
   /* ==================== RENDERING ==================== */
   function renderTopbar() {
     const sel = $('farm-select');
-    const farms = state.data.farms;
+    const farms = state.data.farms.filter((f) => !f.deleted);
     const myUid = window.AcrelineCloud?.getSession()?.user?.id;
     const clientEmail = (uid) => {
       const c = (state.clients || []).find((x) => x.user_id === uid);
@@ -940,7 +955,10 @@
     grid.querySelectorAll('.cap-del-btn').forEach((b) => {
       b.addEventListener('click', async () => {
         const id = b.dataset.id;
-        state.data.captures = state.data.captures.filter((c) => c.id !== id);
+        const cap = state.data.captures.find((c) => c.id === id);
+        if (!cap) return;
+        cap.deleted = true;
+        cap.updatedAt = new Date().toISOString();
         await window.AcrelineStorage?.deleteMediaBlob?.(id);
         if (state.primaryCaptureId === id) state.primaryCaptureId = farmCaptures()[0]?.id || '';
         if (state.compareCaptureId === id) state.compareCaptureId = farmCaptures()[0]?.id || '';
@@ -1018,7 +1036,10 @@
     }).join('') : '<div class="insp-card"><p class="insp-sub">No crop activity logged yet.</p></div>';
 
     $('crop-logs-list').querySelectorAll('.del-clog-btn').forEach((b) => b.addEventListener('click', async () => {
-      state.data.cropLogs = state.data.cropLogs.filter((l) => l.id !== b.dataset.id);
+      const log = state.data.cropLogs.find((l) => l.id === b.dataset.id);
+      if (!log) return;
+      log.deleted = true;
+      log.updatedAt = new Date().toISOString();
       await persist();
       renderCropsView();
     }));
@@ -1204,11 +1225,15 @@
       const t = state.data.tasks.find((x) => x.id === b.dataset.tid);
       if (!t) return;
       t.done = !t.done;
+      t.updatedAt = new Date().toISOString();
       await persist();
       renderAll();
     }));
     $('tasks-list').querySelectorAll('.del-task-btn').forEach((b) => b.addEventListener('click', async () => {
-      state.data.tasks = state.data.tasks.filter((x) => x.id !== b.dataset.id);
+      const t = state.data.tasks.find((x) => x.id === b.dataset.id);
+      if (!t) return;
+      t.deleted = true;
+      t.updatedAt = new Date().toISOString();
       await persist();
       renderAll();
     }));
@@ -1600,8 +1625,11 @@
     `, (root) => {
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
       root.querySelector('#m-del')?.addEventListener('click', async () => {
-        state.data.fields = state.data.fields.filter((f) => f.id !== existing.id);
-        state.selectedFieldId = farmFields()[0]?.id || null;
+        existing.deleted = true;
+        existing.updatedAt = new Date().toISOString();
+        if (state.selectedFieldId === existing.id) {
+          state.selectedFieldId = farmFields()[0]?.id || null;
+        }
         await persist();
         closeModal();
         renderAll();

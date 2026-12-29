@@ -372,7 +372,7 @@
     // 1. Upload any new local drone photos or videos into the farm OWNER's private folder
     for (const c of (localState.captures || [])) {
       if (demoFarmIds.has(c.farmId)) continue;
-      if (c.storagePath) continue;
+      if (c.deleted || c.storagePath) continue;
       const ownerId = c.ownerUserId || farmOwnerById.get(c.farmId) || uid;
       if (c.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(c.src)) {
         const blob = await window.AcrelineStorage?.getMediaBlob?.(c.id);
@@ -395,7 +395,7 @@
     // 1b. Upload any new ground-level observation pin photos or videos into the farm OWNER's private folder
     for (const o of (localState.observations || [])) {
       if (demoFarmIds.has(o.farmId)) continue;
-      if (o.photoPath) continue;
+      if (o.deleted || o.photoPath) continue;
       const ownerId = o.ownerUserId || farmOwnerById.get(o.farmId) || uid;
       if (o.photoMediaType === 'video') {
         const blob = await window.AcrelineStorage?.getMediaBlob?.(o.id);
