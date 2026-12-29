@@ -3240,7 +3240,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v23</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v24</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}

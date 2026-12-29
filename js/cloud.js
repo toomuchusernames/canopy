@@ -78,8 +78,10 @@
     if (res.status === 401 && retry && getSession()?.refresh_token) {
       const ok = await refreshSession();
       if (ok) {
-        const nextOpts = { ...opts, headers: headers(opts.extraHeaders || {}, true) };
-        return fetch(`${cfg.url}${path}`, nextOpts);
+        const fresh = getSession();
+        const nextHeaders = { ...(opts.headers || {}) };
+        if (fresh?.access_token) nextHeaders.Authorization = `Bearer ${fresh.access_token}`;
+        return fetch(`${cfg.url}${path}`, { ...opts, headers: nextHeaders });
       }
     }
     return res;
@@ -119,7 +121,7 @@
         body: JSON.stringify({ refresh_token: sess.refresh_token })
       });
       if (!res.ok) {
-        setSession(null);
+        if (res.status === 400 || res.status === 401 || res.status === 403) setSession(null);
         return false;
       }
       const data = await res.json();
@@ -157,18 +159,22 @@
     return /\.(mp4|mov|webm|m4v)(\?|$)/i.test(path) ? 'video' : 'image';
   }
 
-  async function uploadMediaBlob(path, blob, fallbackType = 'image/jpeg') {
+  async function uploadMediaBlob(path, blob, fallbackType = 'image/jpeg', retry = true) {
     const cfg = getConfig();
     const res = await fetch(`${cfg.url}/storage/v1/object/drone-imagery/${path}`, {
       method: 'POST',
       headers: {
         apikey: cfg.anonKey,
-        Authorization: `Bearer ${getSession().access_token}`,
+        Authorization: `Bearer ${getSession()?.access_token || ''}`,
         'Content-Type': blob.type || fallbackType,
         'x-upsert': 'true'
       },
       body: blob
     });
+    if (res.status === 401 && retry && getSession()?.refresh_token) {
+      const ok = await refreshSession();
+      if (ok) return uploadMediaBlob(path, blob, fallbackType, false);
+    }
     if (!res.ok) throw new Error(`Upload failed (${res.status})`);
     return path;
   }
@@ -509,33 +515,8 @@
       }
     }
 
-    // 2. Push local non-demo records + pull remote records & merge by updatedAt
+    // 2. Pull remote first, then push ONLY newer/missing local records (prevents stale devices from overwriting newer cloud edits)
     for (const def of TABLES) {
-      const localItems = (localState[def.key] || []).filter((it) => {
-        if (def.key === 'farms') return !it.isDemo && !viewerFarmIds.has(it.id);
-        return !demoFarmIds.has(it.farmId) && !viewerFarmIds.has(it.farmId);
-      });
-
-      if (localItems.length) {
-        const rows = localItems.map((it) => {
-          const ownerId = it.ownerUserId || farmOwnerById.get(it.farmId) || uid;
-          it.ownerUserId = ownerId;
-          return def.toRow(it, ownerId);
-        });
-        const res = await apiFetch(`/rest/v1/${def.table}?on_conflict=user_id,id`, {
-          method: 'POST',
-          headers: headers({ Prefer: 'resolution=merge-duplicates,return=minimal' }, true),
-          body: JSON.stringify(rows)
-        });
-        if (!res.ok) {
-          const msg = await res.text().catch(() => '');
-          if (res.status === 404) {
-            throw new Error(`Error 404: Table "${def.table}" was not found in Supabase. Open Supabase → SQL Editor and run schema.sql.`);
-          }
-          throw new Error(`Sync push failed for ${def.table}: ${msg || res.status}`);
-        }
-      }
-
       const pullRes = await apiFetch(`/rest/v1/${def.table}?select=*`, {
         method: 'GET',
         headers: headers({}, true)
@@ -549,11 +530,61 @@
       }
       const remoteRows = await pullRes.json();
 
+      // Index newest remote row by id (handles any legacy duplicate user_id rows cleanly)
+      const remoteById = new Map();
+      for (const r of remoteRows) {
+        const prev = remoteById.get(r.id);
+        const rTs = r.updated_at ? Date.parse(r.updated_at) : 0;
+        const prevTs = prev?.updated_at ? Date.parse(prev.updated_at) : -1;
+        if (!prev || rTs >= prevTs) remoteById.set(r.id, r);
+      }
+
+      const localItems = (localState[def.key] || []).filter((it) => {
+        if (def.key === 'farms') return !it.isDemo && !viewerFarmIds.has(it.id);
+        return !demoFarmIds.has(it.farmId) && !viewerFarmIds.has(it.farmId);
+      });
+
+      const toPush = [];
+      for (const it of localItems) {
+        const rem = remoteById.get(it.id);
+        if (rem) {
+          const remTs = rem.updated_at ? Date.parse(rem.updated_at) : 0;
+          const locTs = it.updatedAt ? Date.parse(it.updatedAt) : 0;
+          const hasNewCaptureMedia = def.key === 'captures' && it.storagePath && !rem.storage_path;
+          const localMediaCount = def.key === 'observations' ? (it.media || []).filter((m) => m?.path).length : 0;
+          const remoteMediaCount = def.key === 'observations' ? ((rem.notes || '').match(/\[\[photo:/g) || []).length : 0;
+          const hasNewObsMedia = def.key === 'observations' && localMediaCount > remoteMediaCount;
+          if (rem.deleted && locTs <= remTs) continue;
+          if (!hasNewCaptureMedia && !hasNewObsMedia && locTs <= remTs) continue;
+        } else if (it.deleted) {
+          continue;
+        }
+        const ownerId = it.ownerUserId || rem?.user_id || farmOwnerById.get(it.farmId) || uid;
+        it.ownerUserId = ownerId;
+        toPush.push(def.toRow(it, ownerId));
+      }
+
+      const pushedIds = new Set(toPush.map((row) => row.id));
+      if (toPush.length) {
+        const res = await apiFetch(`/rest/v1/${def.table}?on_conflict=user_id,id`, {
+          method: 'POST',
+          headers: headers({ Prefer: 'resolution=merge-duplicates,return=minimal' }, true),
+          body: JSON.stringify(toPush)
+        });
+        if (!res.ok) {
+          const msg = await res.text().catch(() => '');
+          if (res.status === 404) {
+            throw new Error(`Error 404: Table "${def.table}" was not found in Supabase. Open Supabase → SQL Editor and run schema.sql.`);
+          }
+          throw new Error(`Sync push failed for ${def.table}: ${msg || res.status}`);
+        }
+      }
+
       // Merge into localState keeping demo items intact
       const byId = new Map((localState[def.key] || []).map((x) => [x.id, x]));
       for (const r of remoteRows) {
         if (r.deleted) {
-          byId.delete(r.id);
+          if (!pushedIds.has(r.id)) byId.delete(r.id);
           continue;
         }
         const incoming = def.fromRow(r);
