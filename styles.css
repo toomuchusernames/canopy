@@ -2333,3 +2333,73 @@ textarea.input {
   margin-top: 10px;
   display: block;
 }
+
+/* ==================== FIELD OUTLINE RESHAPING HANDLES ==================== */
+.geo-vertex-wrap,
+.geo-mid-wrap {
+  background: transparent;
+  border: none;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+}
+
+.geo-vertex-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid #1c241e;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42), 0 0 0 2px rgba(229, 164, 77, 0.72);
+  cursor: grab;
+  transition: transform 0.1s ease, background 0.1s ease;
+}
+
+.geo-vertex-dot:active,
+.geo-vertex-wrap:hover .geo-vertex-dot {
+  transform: scale(1.22);
+  background: #e5a44d;
+  cursor: grabbing;
+}
+
+.geo-mid-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgba(28, 36, 30, 0.82);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+.geo-mid-wrap:hover .geo-mid-dot {
+  background: #e5a44d;
+  color: #1c241e;
+  border-color: #ffffff;
+  transform: scale(1.15);
+}
+
+.vertex-handle,
+.midpoint-handle {
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.vertex-handle {
+  cursor: grab;
+}
+
+.vertex-handle:active {
+  cursor: grabbing;
+}
+
+.midpoint-handle {
+  cursor: pointer;
+}
+

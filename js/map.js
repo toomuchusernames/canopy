@@ -55,9 +55,14 @@
       this.showFields = true;
       this.showPins = true;
 
-      this.tool = 'pan'; // pan | draw | pin | measure
+      this.tool = 'pan'; // pan | draw | pin | measure | edit
       this.drawPoints = [];
       this.measurePoints = [];
+      this.editFieldId = null;
+      this.editPoints = [];
+      this.editUndoStack = [];
+      this.editingVertex = null;
+      this._lastVertexTap = { idx: -1, time: 0 };
 
       this.pointers = new Map();
       this.isDragging = false;
@@ -333,18 +338,51 @@
       this.viewport.classList.toggle('mode-draw', tool === 'draw');
       this.viewport.classList.toggle('mode-pin', tool === 'pin');
       this.viewport.classList.toggle('mode-measure', tool === 'measure');
+      this.viewport.classList.toggle('mode-edit', tool === 'edit');
       if (tool !== 'draw') this.drawPoints = [];
       if (tool !== 'measure') this.measurePoints = [];
+      if (tool !== 'edit') {
+        this.editFieldId = null;
+        this.editPoints = [];
+        this.editUndoStack = [];
+        this.editingVertex = null;
+      }
       this.renderOverlay();
+    }
+
+    startEditField(field) {
+      if (!field || !field.points || field.points.length < 3) return;
+      this.editFieldId = field.id;
+      this.editPoints = field.points.map(([x, y]) => [x, y]);
+      this.editUndoStack = [];
+      this.editingVertex = null;
+      this.setTool('edit');
+      this.focusField(field);
+      this.opts.onEditChange?.(this.editPoints);
+    }
+
+    stopEditField() {
+      this.setTool('pan');
+    }
+
+    _pushEditUndo() {
+      this.editUndoStack.push(this.editPoints.map(([x, y]) => [x, y]));
+      if (this.editUndoStack.length > 40) this.editUndoStack.shift();
     }
 
     undoToolPoint() {
       if (this.tool === 'draw' && this.drawPoints.length) {
         this.drawPoints.pop();
         this.renderOverlay();
+        this.opts.onDrawChange?.(this.drawPoints);
       } else if (this.tool === 'measure' && this.measurePoints.length) {
         this.measurePoints.pop();
         this.renderOverlay();
+        this.opts.onMeasureChange?.(this.measurePoints);
+      } else if (this.tool === 'edit' && this.editUndoStack.length) {
+        this.editPoints = this.editUndoStack.pop();
+        this.renderOverlay();
+        this.opts.onEditChange?.(this.editPoints);
       }
     }
 
@@ -403,14 +441,16 @@
       if (this.showFields && fields && fields.length) {
         for (const f of fields) {
           if (!f.points || f.points.length < 3) continue;
+          if (interactive && this.tool === 'edit' && f.id === this.editFieldId) continue;
           const isSel = f.id === selectedFieldId;
+          const dim = interactive && this.tool === 'edit';
           const pts = f.points.map(([x, y]) => `${(x * this.baseW).toFixed(1)},${(y * this.baseH).toFixed(1)}`).join(' ');
           const poly = el('polygon', {
             points: pts,
             fill: f.color || '#4F9E65',
-            'fill-opacity': isSel ? '0.24' : '0.10',
+            'fill-opacity': dim ? '0.06' : (isSel ? '0.24' : '0.10'),
             stroke: isSel ? '#FFFFFF' : (f.color || '#4F9E65'),
-            'stroke-width': isSel ? '3.2' : '2',
+            'stroke-width': dim ? '1.4' : (isSel ? '3.2' : '2'),
             'stroke-linejoin': 'round',
             class: `field-poly${isSel ? ' selected' : ''}`
           });
@@ -575,6 +615,117 @@
         });
       }
 
+      // 4b. Interactive field outline reshape editor
+      if (interactive && this.tool === 'edit' && this.editPoints.length >= 3) {
+        const ptsStr = this.editPoints.map(([x, y]) => `${(x * this.baseW).toFixed(1)},${(y * this.baseH).toFixed(1)}`).join(' ');
+        const editPoly = el('polygon', {
+          points: ptsStr,
+          fill: '#E5A44D',
+          'fill-opacity': '0.28',
+          stroke: '#FFFFFF',
+          'stroke-width': (2.8 * inv).toFixed(2),
+          'stroke-linejoin': 'round'
+        });
+        svg.appendChild(editPoly);
+
+        const n = this.editPoints.length;
+        const midEls = [];
+        for (let i = 0; i < n; i++) {
+          const a = this.editPoints[i];
+          const b = this.editPoints[(i + 1) % n];
+          const mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+          const mg = el('g', {
+            class: 'midpoint-handle',
+            transform: `translate(${(mid[0] * this.baseW).toFixed(1)}, ${(mid[1] * this.baseH).toFixed(1)}) scale(${inv.toFixed(3)})`
+          });
+          mg.appendChild(el('circle', { r: '14', fill: 'transparent' }));
+          mg.appendChild(el('circle', { r: '8', fill: 'rgba(28,36,30,0.85)', stroke: '#FFFFFF', 'stroke-width': '1.6' }));
+          const ptTxt = el('text', { x: '0', y: '3.5', 'text-anchor': 'middle', fill: '#FFFFFF', 'font-size': '12', 'font-weight': '700' });
+          ptTxt.textContent = '+';
+          mg.appendChild(ptTxt);
+          mg.addEventListener('pointerdown', (e) => e.stopPropagation());
+          mg.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._pushEditUndo();
+            this.editPoints.splice(i + 1, 0, mid);
+            this.renderOverlay();
+            this.opts.onEditChange?.(this.editPoints);
+          });
+          svg.appendChild(mg);
+          midEls.push(mg);
+        }
+
+        const removeVertex = (idx) => {
+          if (this.editPoints.length <= 3) return;
+          this._pushEditUndo();
+          this.editPoints.splice(idx, 1);
+          this.renderOverlay();
+          this.opts.onEditChange?.(this.editPoints);
+        };
+
+        this.editPoints.forEach(([x, y], idx) => {
+          const vg = el('g', {
+            class: 'vertex-handle',
+            transform: `translate(${(x * this.baseW).toFixed(1)}, ${(y * this.baseH).toFixed(1)}) scale(${inv.toFixed(3)})`
+          });
+          vg.appendChild(el('circle', { r: '18', fill: 'transparent' }));
+          vg.appendChild(el('circle', { r: '11', fill: 'rgba(229,164,77,0.45)' }));
+          vg.appendChild(el('circle', { r: '7.5', fill: '#FFFFFF', stroke: '#1C241E', 'stroke-width': '2.4' }));
+
+          let moved = false;
+          vg.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
+            moved = false;
+            this._pushEditUndo();
+            this.editingVertex = idx;
+            vg.setPointerCapture(e.pointerId);
+          });
+          vg.addEventListener('pointermove', (e) => {
+            if (this.editingVertex !== idx) return;
+            e.stopPropagation();
+            moved = true;
+            const np = this.clientToNormalized(e.clientX, e.clientY);
+            this.editPoints[idx] = np;
+            editPoly.setAttribute('points', this.editPoints.map(([px, py]) => `${(px * this.baseW).toFixed(1)},${(py * this.baseH).toFixed(1)}`).join(' '));
+            vg.setAttribute('transform', `translate(${(np[0] * this.baseW).toFixed(1)}, ${(np[1] * this.baseH).toFixed(1)}) scale(${inv.toFixed(3)})`);
+            const len = this.editPoints.length;
+            for (let k = 0; k < midEls.length && k < len; k++) {
+              const a = this.editPoints[k];
+              const b = this.editPoints[(k + 1) % len];
+              const mx = (a[0] + b[0]) * 0.5;
+              const my = (a[1] + b[1]) * 0.5;
+              midEls[k].setAttribute('transform', `translate(${(mx * this.baseW).toFixed(1)}, ${(my * this.baseH).toFixed(1)}) scale(${inv.toFixed(3)})`);
+            }
+            this.opts.onEditChange?.(this.editPoints);
+          });
+          const endDrag = (e) => {
+            if (this.editingVertex !== idx) return;
+            e.stopPropagation();
+            this.editingVertex = null;
+            if (!moved) {
+              this.editUndoStack.pop();
+              const now = Date.now();
+              if (this._lastVertexTap.idx === idx && now - this._lastVertexTap.time < 380) {
+                this._lastVertexTap = { idx: -1, time: 0 };
+                removeVertex(idx);
+                return;
+              }
+              this._lastVertexTap = { idx, time: now };
+            }
+            this.renderOverlay();
+            this.opts.onEditChange?.(this.editPoints);
+          };
+          vg.addEventListener('pointerup', endDrag);
+          vg.addEventListener('pointercancel', endDrag);
+          vg.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            removeVertex(idx);
+          });
+          svg.appendChild(vg);
+        });
+      }
+
       // 5. Active measurement line
       if (interactive && this.tool === 'measure' && this.measurePoints.length) {
         if (this.measurePoints.length >= 2) {
@@ -637,7 +788,7 @@
 
       // Pointer pan + pinch-zoom + tool tap
       this.viewport.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.map-toolbar-top, .map-controls-right, .overlay-legend, .tool-banner, .split-handle')) return;
+        if (e.target.closest('.map-toolbar-top, .map-controls-right, .overlay-legend, .tool-banner, .split-handle, .vertex-handle, .midpoint-handle')) return;
         this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         this.viewport.setPointerCapture(e.pointerId);
 
@@ -677,7 +828,7 @@
           const dx = e.clientX - this.lastX;
           const dy = e.clientY - this.lastY;
           if (Math.abs(dx) + Math.abs(dy) > 2.5) this.dragMoved = true;
-          if (this.tool === 'pan' || this.dragMoved) {
+          if (this.tool === 'pan' || this.tool === 'edit' || this.dragMoved) {
             this.tx += dx;
             this.ty += dy;
             this.lastX = e.clientX;
@@ -689,7 +840,7 @@
       });
 
       const handleUp = (e) => {
-        const wasSingleTap = this.pointers.size === 1 && !this.dragMoved && !e.target.closest('.map-toolbar-top, .map-controls-right, .overlay-legend, .tool-banner, .split-handle');
+        const wasSingleTap = this.pointers.size === 1 && !this.dragMoved && !e.target.closest('.map-toolbar-top, .map-controls-right, .overlay-legend, .tool-banner, .split-handle, .vertex-handle, .midpoint-handle');
         this.pointers.delete(e.pointerId);
         if (this.pointers.size < 2) this.pinchStartDist = 0;
         if (this.pointers.size === 0) {

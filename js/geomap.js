@@ -35,6 +35,11 @@
       this.pinGroup = null;
       this.drawGroup = null;
       this.measureGroup = null;
+      this.editGroup = null;
+      this.editPolygon = null;
+      this.editFieldId = null;
+      this.editPoints = [];
+      this.editUndoStack = [];
       this.gpsMarker = null;
       this.gpsCircle = null;
       this.gpsWatchId = null;
@@ -43,7 +48,7 @@
       this.showDroneOverlay = true;
       this.showFields = true;
       this.showPins = true;
-      this.tool = 'pan'; // pan | draw | pin | measure
+      this.tool = 'pan'; // pan | draw | pin | measure | edit
       this.drawPoints = []; // [[lat, lon], ...]
       this.measurePoints = [];
       this.currentState = {
@@ -91,6 +96,7 @@
       this.pinGroup = L.layerGroup().addTo(this.map);
       this.drawGroup = L.layerGroup().addTo(this.map);
       this.measureGroup = L.layerGroup().addTo(this.map);
+      this.editGroup = L.layerGroup().addTo(this.map);
 
       this.map.on('click', (e) => {
         const pt = [e.latlng.lat, e.latlng.lng];
@@ -199,12 +205,41 @@
     setTool(tool) {
       this.tool = tool;
       if (this.container) {
-        this.container.style.cursor = tool === 'pan' ? '' : 'crosshair';
+        this.container.style.cursor = (tool === 'pan' || tool === 'edit') ? '' : 'crosshair';
       }
       if (tool !== 'draw') this.drawPoints = [];
       if (tool !== 'measure') this.measurePoints = [];
+      if (tool !== 'edit') {
+        this.editFieldId = null;
+        this.editPoints = [];
+        this.editUndoStack = [];
+        this.editPolygon = null;
+        if (this.editGroup) this.editGroup.clearLayers();
+      }
       this.renderDraw();
       this.renderMeasure();
+      this.renderFields();
+    }
+
+    startEditField(field) {
+      this.ensureInit();
+      if (!this.map || !field?.geoPoints || field.geoPoints.length < 3) return;
+      this.editFieldId = field.id;
+      this.editPoints = field.geoPoints.map(([lat, lon]) => [lat, lon]);
+      this.editUndoStack = [];
+      this.setTool('edit');
+      this.focusField(field);
+      this.renderEdit();
+      this.opts.onEditChange?.(this.editPoints);
+    }
+
+    stopEditField() {
+      this.setTool('pan');
+    }
+
+    _pushEditUndo() {
+      this.editUndoStack.push(this.editPoints.map(([lat, lon]) => [lat, lon]));
+      if (this.editUndoStack.length > 40) this.editUndoStack.shift();
     }
 
     undoToolPoint() {
@@ -216,6 +251,10 @@
         this.measurePoints.pop();
         this.renderMeasure();
         this.opts.onMeasureChange?.(this.measurePoints);
+      } else if (this.tool === 'edit' && this.editUndoStack.length) {
+        this.editPoints = this.editUndoStack.pop();
+        this.renderEdit();
+        this.opts.onEditChange?.(this.editPoints);
       }
     }
 
@@ -273,12 +312,14 @@
 
       for (const f of (fields || [])) {
         if (!f.geoPoints || f.geoPoints.length < 3) continue;
+        if (this.tool === 'edit' && f.id === this.editFieldId) continue;
         const isSel = f.id === selectedFieldId;
+        const dim = this.tool === 'edit';
         const poly = L.polygon(f.geoPoints, {
           color: isSel ? '#FFFFFF' : (f.color || '#4F9E65'),
-          weight: isSel ? 3.2 : 2.2,
+          weight: dim ? 1.4 : (isSel ? 3.2 : 2.2),
           fillColor: f.color || '#4F9E65',
-          fillOpacity: isSel ? 0.28 : 0.14
+          fillOpacity: dim ? 0.05 : (isSel ? 0.28 : 0.14)
         });
         poly.on('click', (e) => {
           if (this.tool !== 'pan') return;
@@ -337,6 +378,113 @@
         });
         m.addTo(this.pinGroup);
       }
+    }
+
+    renderEdit() {
+      if (!this.editGroup) return;
+      this.editGroup.clearLayers();
+      this.editPolygon = null;
+      if (this.tool !== 'edit' || this.editPoints.length < 3) return;
+
+      this.editPolygon = L.polygon(this.editPoints, {
+        color: '#FFFFFF',
+        weight: 2.8,
+        fillColor: '#E5A44D',
+        fillOpacity: 0.28,
+        interactive: false
+      }).addTo(this.editGroup);
+
+      const n = this.editPoints.length;
+      const midMarkers = [];
+      for (let i = 0; i < n; i++) {
+        const a = this.editPoints[i];
+        const b = this.editPoints[(i + 1) % n];
+        const mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        const mm = L.marker(mid, {
+          interactive: true,
+          zIndexOffset: 300,
+          icon: L.divIcon({
+            className: 'geo-mid-wrap',
+            html: '<div class="geo-mid-dot" title="Tap to add corner">+</div>',
+            iconSize: [28, 28],
+            iconAnchor: [14, 14]
+          })
+        });
+        mm.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          this._pushEditUndo();
+          this.editPoints.splice(i + 1, 0, mid);
+          this.renderEdit();
+          this.opts.onEditChange?.(this.editPoints);
+        });
+        mm.addTo(this.editGroup);
+        midMarkers.push(mm);
+      }
+
+      const updateMids = () => {
+        const len = this.editPoints.length;
+        for (let k = 0; k < midMarkers.length && k < len; k++) {
+          const a = this.editPoints[k];
+          const b = this.editPoints[(k + 1) % len];
+          midMarkers[k].setLatLng([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+        }
+      };
+
+      const removeVertex = (idx) => {
+        if (this.editPoints.length <= 3) return;
+        this._pushEditUndo();
+        this.editPoints.splice(idx, 1);
+        this.renderEdit();
+        this.opts.onEditChange?.(this.editPoints);
+      };
+
+      let lastTap = { idx: -1, time: 0 };
+      this.editPoints.forEach((pt, idx) => {
+        const vm = L.marker(pt, {
+          draggable: true,
+          autoPan: true,
+          zIndexOffset: 500,
+          icon: L.divIcon({
+            className: 'geo-vertex-wrap',
+            html: '<div class="geo-vertex-dot"></div>',
+            iconSize: [34, 34],
+            iconAnchor: [17, 17]
+          })
+        });
+        vm.on('dragstart', () => {
+          this._pushEditUndo();
+        });
+        vm.on('drag', (e) => {
+          const ll = e.target.getLatLng();
+          this.editPoints[idx] = [ll.lat, ll.lng];
+          this.editPolygon?.setLatLngs(this.editPoints);
+          updateMids();
+          this.opts.onEditChange?.(this.editPoints);
+        });
+        vm.on('dragend', () => {
+          this.renderEdit();
+          this.opts.onEditChange?.(this.editPoints);
+        });
+        vm.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          const now = Date.now();
+          if (lastTap.idx === idx && now - lastTap.time < 380) {
+            lastTap = { idx: -1, time: 0 };
+            removeVertex(idx);
+          } else {
+            lastTap = { idx, time: now };
+          }
+        });
+        vm.on('dblclick', (e) => {
+          L.DomEvent.stopPropagation(e);
+          removeVertex(idx);
+        });
+        vm.on('contextmenu', (e) => {
+          L.DomEvent.stopPropagation(e);
+          removeVertex(idx);
+        });
+        vm.addTo(this.editGroup);
+      });
     }
 
     renderDraw() {

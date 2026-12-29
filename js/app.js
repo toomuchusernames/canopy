@@ -814,6 +814,7 @@
           ${herdsHere.length ? `<div style="margin-top:9px;padding:7px 9px;border-radius:8px;background:var(--brand-soft);font-size:12px;font-weight:600;color:var(--brand);">Grazing here: ${herdsHere.map((h) => `${escapeHTML(h.name)} (${h.headCount} hd)`).join(', ')}</div>` : ''}
           <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
             <button class="btn btn-xs btn-ghost" id="insp-focus-field">Zoom to Field</button>
+            <button class="btn btn-xs btn-ghost" id="insp-reshape-field">Reshape</button>
             <button class="btn btn-xs btn-ghost" id="insp-edit-field">Edit</button>
             <button class="btn btn-xs btn-danger" id="insp-del-field">Delete</button>
             <button class="btn btn-xs btn-primary" id="insp-add-crop-log">+ Crop Note</button>
@@ -853,6 +854,7 @@
       if (isGeoMode() && geoMap) geoMap.focusField(field);
       else map.focusField(field);
     });
+    body.querySelector('#insp-reshape-field')?.addEventListener('click', () => field && startReshapeField(field));
     body.querySelector('#insp-edit-field')?.addEventListener('click', () => field && openFieldModal(field));
     body.querySelector('#insp-del-field')?.addEventListener('click', async () => {
       if (!field) return;
@@ -1021,6 +1023,7 @@
           <p class="insp-sub">${escapeHTML(f.notes || '')}</p>
           <div class="card-actions">
             <button class="btn btn-primary btn-xs fld-map-btn" data-id="${escapeHTML(f.id)}">View on Map</button>
+            <button class="btn btn-ghost btn-xs fld-reshape-btn" data-id="${escapeHTML(f.id)}">Reshape</button>
             <button class="btn btn-ghost btn-xs fld-edit-btn" data-id="${escapeHTML(f.id)}">Edit</button>
             <button class="btn btn-ghost btn-xs fld-log-btn" data-id="${escapeHTML(f.id)}">+ Log Activity</button>
             <button class="btn btn-ghost btn-xs fld-del-btn" data-id="${escapeHTML(f.id)}" title="Delete field" style="margin-left:auto;color:var(--danger,#B43F32);"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>
@@ -1037,6 +1040,10 @@
         if (isGeoMode() && geoMap) geoMap.focusField(f);
         else map.focusField(f);
       }, 60);
+    }));
+    $('fields-grid').querySelectorAll('.fld-reshape-btn').forEach((b) => b.addEventListener('click', () => {
+      const f = farmFields().find((x) => x.id === b.dataset.id);
+      if (f) startReshapeField(f);
     }));
     $('fields-grid').querySelectorAll('.fld-edit-btn').forEach((b) => b.addEventListener('click', () => {
       const f = farmFields().find((x) => x.id === b.dataset.id);
@@ -1346,13 +1353,46 @@
     $('btn-play').setAttribute('aria-label', 'Play timelapse');
   }
 
+  function updateEditBanner(pts, isGeo) {
+    if (!pts || pts.length < 3) return;
+    const ac = isGeo
+      ? window.AcrelineStorage.geoPolygonAcres(pts)
+      : fieldAcres({ points: pts }, activeFarm());
+    const el = $(isGeo ? 'geo-tool-banner-text' : 'tool-banner-text');
+    if (el) {
+      el.textContent = `Drag corners · ${ac.toFixed(1)} ac · Tap + to add · 2× tap corner to remove`;
+    }
+  }
+
+  function startReshapeField(field) {
+    if (!field) return;
+    const useGeo = isGeoMode() && geoMap && field.geoPoints && field.geoPoints.length >= 3;
+    const useFlat = !useGeo && field.points && field.points.length >= 3;
+    if (!useGeo && !useFlat) {
+      toast('This field needs at least 3 outline points to reshape');
+      return;
+    }
+    state.selectedFieldId = field.id;
+    setView('map');
+    if (window.innerWidth <= 860) $('inspector').classList.remove('open');
+    if (useGeo) {
+      setGeoTool('edit');
+      geoMap.startEditField(field);
+    } else {
+      activateTool('edit');
+      map.startEditField(field);
+    }
+  }
+
   function setGeoTool(tool) {
     if (!geoMap) return;
     geoMap.setTool(tool);
     ['btn-geo-pin', 'btn-geo-draw', 'btn-geo-measure'].forEach((id) => $(id)?.classList.remove('active'));
     const banner = $('geo-tool-banner');
+    const done = $('geo-done-btn');
     $('geo-undo-btn').hidden = true;
-    $('geo-done-btn').hidden = true;
+    done.hidden = true;
+    done.textContent = 'Finish';
     if (tool === 'pan') { banner.hidden = true; return; }
     banner.hidden = false;
     if (tool === 'pin') {
@@ -1362,7 +1402,11 @@
       $('btn-geo-draw')?.classList.add('active');
       $('geo-tool-banner-text').textContent = 'Tap field corners on satellite map (min 3 points)';
       $('geo-undo-btn').hidden = false;
-      $('geo-done-btn').hidden = false;
+      done.hidden = false;
+    } else if (tool === 'edit') {
+      $('geo-undo-btn').hidden = false;
+      done.hidden = false;
+      done.textContent = 'Save';
     } else if (tool === 'measure') {
       $('btn-geo-measure')?.classList.add('active');
       $('geo-tool-banner-text').textContent = 'Tap two points to measure ground distance';
@@ -1383,6 +1427,7 @@
     const done = $('tool-done-btn');
     undo.hidden = true;
     done.hidden = true;
+    done.textContent = 'Finish';
 
     if (tool === 'pan') {
       banner.hidden = true;
@@ -1397,6 +1442,10 @@
       $('tool-banner-text').textContent = 'Tap boundary corners around the field (min 3 points)';
       undo.hidden = false;
       done.hidden = false;
+    } else if (tool === 'edit') {
+      undo.hidden = false;
+      done.hidden = false;
+      done.textContent = 'Save';
     } else if (tool === 'measure') {
       $('btn-tool-measure').classList.add('active');
       $('tool-banner-text').textContent = 'Tap two points to measure ground distance';
@@ -1682,11 +1731,16 @@
       </div>
       <div class="modal-actions">
         ${isEdit ? `<button class="btn btn-danger" id="m-del" style="margin-right:auto;">Delete</button>` : ''}
+        ${isEdit ? `<button class="btn btn-ghost" id="m-reshape">Reshape Outline</button>` : ''}
         <button class="btn btn-ghost" id="m-cancel">Cancel</button>
         <button class="btn btn-primary" id="m-save">${isEdit ? 'Save Changes' : 'Save Field'}</button>
       </div>
     `, (root) => {
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#m-reshape')?.addEventListener('click', () => {
+        closeModal();
+        startReshapeField(existing);
+      });
       root.querySelector('#m-del')?.addEventListener('click', async () => {
         existing.deleted = true;
         existing.updatedAt = new Date().toISOString();
@@ -2845,6 +2899,7 @@
           $('tool-banner-text').textContent = `Tap boundary corners (${pts.length}/3 minimum)`;
         }
       },
+      onEditChange: (pts) => updateEditBanner(pts, false),
       onMeasureChange: (pts) => {
         if (pts.length === 2) {
           const d = distanceMeters(pts[0], pts[1], activeFarm());
@@ -2890,6 +2945,7 @@
             $('geo-tool-banner-text').textContent = `Tap boundary corners on satellite map (${pts.length}/3 minimum)`;
           }
         },
+        onEditChange: (pts) => updateEditBanner(pts, true),
         onMeasureChange: (pts) => {
           if (pts.length === 2) {
             const d = window.AcrelineStorage.geoDistanceMeters(pts[0], pts[1]);
@@ -3036,8 +3092,20 @@
     $('btn-tool-measure').addEventListener('click', () => activateTool(map.tool === 'measure' ? 'pan' : 'measure'));
     $('tool-undo-btn').addEventListener('click', () => map.undoToolPoint());
     $('tool-cancel-btn').addEventListener('click', () => activateTool('pan'));
-    $('tool-done-btn').addEventListener('click', () => {
-      if (map.tool === 'draw' && map.drawPoints.length >= 3) {
+    $('tool-done-btn').addEventListener('click', async () => {
+      if (map.tool === 'edit' && map.editFieldId && map.editPoints.length >= 3) {
+        const fld = state.data.fields.find((f) => f.id === map.editFieldId);
+        const pts = map.editPoints.map(([x, y]) => [x, y]);
+        activateTool('pan');
+        if (fld) {
+          fld.points = pts;
+          fld.updatedAt = new Date().toISOString();
+          state.fieldScoreCache.clear();
+          await persist();
+          renderAll();
+          toast(`Saved updated outline (${fieldAcres(fld, activeFarm()).toFixed(1)} ac)`);
+        }
+      } else if (map.tool === 'draw' && map.drawPoints.length >= 3) {
         const pts = map.drawPoints.slice();
         activateTool('pan');
         openFieldModal(null, pts);
@@ -3183,8 +3251,20 @@
     $('btn-geo-sheet').addEventListener('click', () => $('inspector').classList.toggle('open'));
     $('geo-undo-btn').addEventListener('click', () => geoMap?.undoToolPoint());
     $('geo-cancel-btn').addEventListener('click', () => setGeoTool('pan'));
-    $('geo-done-btn').addEventListener('click', () => {
-      if (geoMap?.tool === 'draw' && geoMap.drawPoints.length >= 3) {
+    $('geo-done-btn').addEventListener('click', async () => {
+      if (geoMap?.tool === 'edit' && geoMap.editFieldId && geoMap.editPoints.length >= 3) {
+        const fld = state.data.fields.find((f) => f.id === geoMap.editFieldId);
+        const pts = geoMap.editPoints.map(([lat, lon]) => [lat, lon]);
+        setGeoTool('pan');
+        if (fld) {
+          fld.geoPoints = pts;
+          fld.updatedAt = new Date().toISOString();
+          state.fieldScoreCache.clear();
+          await persist();
+          renderAll();
+          toast(`Saved updated outline (${window.AcrelineStorage.geoPolygonAcres(pts).toFixed(1)} ac)`);
+        }
+      } else if (geoMap?.tool === 'draw' && geoMap.drawPoints.length >= 3) {
         const pts = geoMap.drawPoints.slice();
         setGeoTool('pan');
         openFieldModal(null, pts, true);
@@ -3220,6 +3300,7 @@
       if (e.target.matches('input, textarea, select')) return;
       if (e.key === 'Escape') {
         if (!$('modal-backdrop').hidden) closeModal();
+        else if (geoMap && geoMap.tool !== 'pan') setGeoTool('pan');
         else if (map.tool !== 'pan') activateTool('pan');
       } else if (state.view === 'map' && e.key === 'ArrowRight') {
         const list = farmCaptures();
