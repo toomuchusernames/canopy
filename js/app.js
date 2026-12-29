@@ -910,7 +910,10 @@
               </div>
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
                 ${statusBadge(o.status === 'resolved' ? 'resolved' : o.severity, o.status === 'resolved' ? 'Resolved' : severityLabel(o.severity))}
-                <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">+ Media</button>
+                <div style="display:flex;gap:4px;">
+                  <button class="btn btn-xs btn-ghost obs-edit-btn" data-oid="${escapeHTML(o.id)}">Edit</button>
+                  <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">+ Media</button>
+                </div>
                 <div style="display:flex;gap:4px;">
                   <button class="btn btn-xs btn-ghost obs-toggle-btn" data-oid="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
                   <button class="btn btn-xs btn-ghost obs-del-btn" data-oid="${escapeHTML(o.id)}" title="Delete pin" style="color:var(--danger,#B43F32);"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>
@@ -931,6 +934,13 @@
           if (o) openObsPhotoModal(o, Number(el.dataset.midx || 0));
         });
       });
+      body.querySelectorAll('.obs-edit-btn').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const o = state.data.observations.find((x) => x.id === btn.dataset.oid);
+          if (o) openObsEditModal(o);
+        });
+      });
       body.querySelectorAll('.obs-add-photo-btn').forEach((btn) => {
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -946,7 +956,7 @@
       });
       body.querySelectorAll('[data-obs-id]').forEach((row) => {
         row.addEventListener('click', (e) => {
-          if (e.target.closest('.obs-toggle-btn, .obs-add-photo-btn, .obs-del-btn, .obs-photo-open')) return;
+          if (e.target.closest('.obs-toggle-btn, .obs-edit-btn, .obs-add-photo-btn, .obs-del-btn, .obs-photo-open')) return;
           const o = obsList.find((x) => x.id === row.dataset.obsId);
           if (!o) return;
           state.selectedObsId = o.id;
@@ -1361,7 +1371,10 @@
             ${renderObsMediaStrip(o, true)}
           </div>
           <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-end;">
-            <button class="btn btn-xs btn-primary obs-locate-btn" data-id="${escapeHTML(o.id)}">Locate</button>
+            <div style="display:flex;gap:4px;">
+              <button class="btn btn-xs btn-primary obs-locate-btn" data-id="${escapeHTML(o.id)}">Locate</button>
+              <button class="btn btn-xs btn-ghost obs-edit-btn" data-oid="${escapeHTML(o.id)}">Edit</button>
+            </div>
             <button class="btn btn-xs btn-ghost obs-add-photo-btn" data-oid="${escapeHTML(o.id)}">+ Media</button>
             <div style="display:flex;gap:4px;">
               <button class="btn btn-xs btn-ghost obs-res-btn" data-id="${escapeHTML(o.id)}">${o.status === 'resolved' ? 'Reopen' : 'Done'}</button>
@@ -1375,6 +1388,10 @@
     $('observations-list').querySelectorAll('.obs-photo-open').forEach((el) => el.addEventListener('click', () => {
       const o = obsAll.find((x) => x.id === el.dataset.oid);
       if (o) openObsPhotoModal(o, Number(el.dataset.midx || 0));
+    }));
+    $('observations-list').querySelectorAll('.obs-edit-btn').forEach((b) => b.addEventListener('click', () => {
+      const o = state.data.observations.find((x) => x.id === b.dataset.oid);
+      if (o) openObsEditModal(o);
     }));
     $('observations-list').querySelectorAll('.obs-add-photo-btn').forEach((b) => b.addEventListener('click', () => {
       const o = state.data.observations.find((x) => x.id === b.dataset.oid);
@@ -2141,6 +2158,7 @@
         </div>
         <div class="modal-actions" style="flex-wrap:wrap;">
           <button class="btn btn-danger" id="op-del-pin" style="margin-right:auto;">Delete Pin</button>
+          <button class="btn btn-ghost" id="op-edit-pin">Edit Details</button>
           ${cur ? `<button class="btn btn-ghost" id="op-remove">Remove ${isVid ? 'Video' : 'Photo'}</button>` : ''}
           <button class="btn btn-ghost" id="op-add-media">+ Add Photo / Video</button>
           <button class="btn btn-primary" id="m-cancel">Done</button>
@@ -2148,6 +2166,10 @@
       `;
 
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#op-edit-pin')?.addEventListener('click', () => {
+        closeModal();
+        openObsEditModal(obs);
+      });
       root.querySelector('#op-cat')?.addEventListener('change', async (e) => {
         obs.category = e.target.value;
         obs.updatedAt = new Date().toISOString();
@@ -2197,6 +2219,100 @@
     };
 
     openModal(obs.title || 'Field Pin Media', '<div></div>', renderBody);
+  }
+
+  function openObsEditModal(obs) {
+    if (!obs) return;
+    if (isCurrentFarmReadOnly()) {
+      openObsPhotoModal(obs, 0);
+      return;
+    }
+    const fields = farmFields();
+    const renderForm = (root) => {
+      const mediaList = getObsMedia(obs);
+      root.innerHTML = `
+        <div class="form-grid">
+          <div class="field-group full"><label for="oe-title">Observation Title</label><input id="oe-title" class="input" value="${escapeHTML(obs.title || '')}" placeholder="e.g. Leaky valve or broken fence" /></div>
+          <div class="field-group"><label for="oe-cat">Category</label>
+            <select id="oe-cat" class="input">${obsCategoryOptionsHTML(obs.category)}</select>
+          </div>
+          <div class="field-group"><label for="oe-sev">Severity</label>
+            <select id="oe-sev" class="input">${obsSeverityOptionsHTML(obs.severity)}</select>
+          </div>
+          <div class="field-group"><label for="oe-status">Status</label>
+            <select id="oe-status" class="input">
+              <option value="open" ${obs.status !== 'resolved' ? 'selected' : ''}>Open</option>
+              <option value="resolved" ${obs.status === 'resolved' ? 'selected' : ''}>Resolved</option>
+            </select>
+          </div>
+          <div class="field-group"><label for="oe-date">Date</label><input id="oe-date" type="date" class="input" value="${escapeHTML(obs.date || new Date().toISOString().slice(0, 10))}" /></div>
+          <div class="field-group full"><label for="oe-field">Linked Field</label>
+            <select id="oe-field" class="input"><option value="">General Farm</option>${fields.map((f) => `<option value="${escapeHTML(f.id)}" ${f.id === obs.fieldId ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('')}</select>
+          </div>
+          <div class="field-group full"><label for="oe-notes">Field Notes</label><textarea id="oe-notes" class="input" placeholder="What did you spot here?">${escapeHTML(obs.notes || '')}</textarea></div>
+          <div class="field-group full">
+            <label>Photos &amp; Videos (${mediaList.length})</label>
+            <div class="obs-attach-row">
+              <button type="button" class="btn btn-ghost btn-sm" id="oe-add-media">
+                <svg class="ic"><use href="#ic-camera"/></svg>
+                <span>+ Add Photos / Videos</span>
+              </button>
+              <span class="insp-sub" style="margin:0;font-size:11.5px;">Drag this pin on the map to move it.</span>
+            </div>
+            ${renderObsMediaStrip(obs, true)}
+          </div>
+        </div>
+        <div class="modal-actions" style="flex-wrap:wrap;">
+          <button class="btn btn-danger" id="oe-del" style="margin-right:auto;">Delete Pin</button>
+          <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+          <button class="btn btn-primary" id="m-save">Save Changes</button>
+        </div>
+      `;
+
+      root.querySelector('#m-cancel').addEventListener('click', closeModal);
+      root.querySelector('#oe-del').addEventListener('click', async () => {
+        closeModal();
+        await deleteObsPin(obs.id);
+      });
+      root.querySelector('#oe-add-media').addEventListener('click', () => {
+        const draftTitle = root.querySelector('#oe-title').value;
+        const draftCat = root.querySelector('#oe-cat').value;
+        const draftSev = root.querySelector('#oe-sev').value;
+        const draftStatus = root.querySelector('#oe-status').value;
+        const draftDate = root.querySelector('#oe-date').value;
+        const draftField = root.querySelector('#oe-field').value;
+        const draftNotes = root.querySelector('#oe-notes').value;
+        pickAndAttachObsPhoto(obs, () => {
+          obs.title = draftTitle;
+          obs.category = draftCat;
+          obs.severity = draftSev;
+          obs.status = draftStatus;
+          obs.date = draftDate;
+          obs.fieldId = draftField || null;
+          obs.notes = draftNotes;
+          renderForm(root);
+        });
+      });
+      root.querySelectorAll('.obs-photo-open').forEach((el) => {
+        el.addEventListener('click', () => openObsPhotoModal(obs, Number(el.dataset.midx || 0)));
+      });
+      root.querySelector('#m-save').addEventListener('click', async () => {
+        obs.title = root.querySelector('#oe-title').value.trim() || 'Field Observation';
+        obs.category = root.querySelector('#oe-cat').value;
+        obs.severity = root.querySelector('#oe-sev').value;
+        obs.status = root.querySelector('#oe-status').value;
+        obs.date = root.querySelector('#oe-date').value || obs.date;
+        obs.fieldId = root.querySelector('#oe-field').value || null;
+        obs.notes = root.querySelector('#oe-notes').value.trim();
+        obs.updatedAt = new Date().toISOString();
+        await persist();
+        closeModal();
+        renderAll();
+        toast('Pin updated');
+      });
+    };
+
+    openModal('Edit Observation Pin', '<div></div>', renderForm);
   }
 
   function openNewObsModal(pt, isGeo = false) {
@@ -2956,7 +3072,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v19</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v20</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
