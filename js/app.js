@@ -2685,7 +2685,20 @@
     openModal('Rename / Edit Farm', `
       <div class="form-grid">
         <div class="field-group full"><label for="ef-name">Farm Name</label><input id="ef-name" class="input" value="${escapeHTML(farm.name || '')}" placeholder="e.g. Ridgeview Acres" /></div>
-        <div class="field-group full"><label for="ef-loc">Location (Optional)</label><input id="ef-loc" class="input" value="${escapeHTML(farm.location || '')}" placeholder="e.g. Salem, OR" /></div>
+        ${farm.isDemo ? '' : `
+          <div class="field-group full">
+            <label for="ef-search">Find New Address / Location</label>
+            <div style="display:flex;gap:6px;">
+              <input id="ef-search" class="input" placeholder="Address, town, county, or zip code" />
+              <button type="button" class="btn btn-ghost btn-sm" id="ef-search-btn">Find</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="ef-gps-btn" title="Use my current GPS location"><svg class="ic"><use href="#ic-gps"/></svg></button>
+            </div>
+            <div id="ef-results" class="search-results" style="margin-top:6px;"></div>
+          </div>
+          <div class="field-group"><label for="ef-lat">Latitude</label><input id="ef-lat" type="number" step="0.00001" class="input mono" value="${farm.centerLat != null ? escapeHTML(String(farm.centerLat)) : ''}" placeholder="e.g. 44.9182" /></div>
+          <div class="field-group"><label for="ef-lon">Longitude</label><input id="ef-lon" type="number" step="0.00001" class="input mono" value="${farm.centerLon != null ? escapeHTML(String(farm.centerLon)) : ''}" placeholder="e.g. -123.0411" /></div>
+        `}
+        <div class="field-group full"><label for="ef-loc">Location / Label (Optional)</label><input id="ef-loc" class="input" value="${escapeHTML(farm.location || '')}" placeholder="e.g. Salem, OR" /></div>
         <div class="field-group full"><label for="ef-notes">Farm Notes</label><textarea id="ef-notes" class="input" placeholder="Acreage notes, gate codes, reminders…">${escapeHTML(farm.notes || '')}</textarea></div>
       </div>
       <div class="modal-actions" style="flex-wrap:wrap;">
@@ -2694,6 +2707,54 @@
         <button class="btn btn-primary" id="m-save">Save Changes</button>
       </div>
     `, (root) => {
+      const resultsEl = root.querySelector('#ef-results');
+      const latEl = root.querySelector('#ef-lat');
+      const lonEl = root.querySelector('#ef-lon');
+      const locEl = root.querySelector('#ef-loc');
+
+      root.querySelector('#ef-search')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); root.querySelector('#ef-search-btn')?.click(); }
+      });
+
+      root.querySelector('#ef-search-btn')?.addEventListener('click', async () => {
+        const q = root.querySelector('#ef-search').value.trim();
+        if (!q) return;
+        resultsEl.innerHTML = '<div class="insp-sub">Searching map locations…</div>';
+        try {
+          const hits = await window.AcrelineGeo.searchLocation(q);
+          if (!hits.length) {
+            resultsEl.innerHTML = '<div class="insp-sub">No matches found — try a nearby town or enter latitude/longitude directly.</div>';
+            return;
+          }
+          resultsEl.innerHTML = hits.map((h, i) => `<button type="button" class="search-result-btn" data-hi="${i}">${escapeHTML(h.name)}</button>`).join('');
+          resultsEl.querySelectorAll('.search-result-btn').forEach((b) => b.addEventListener('click', () => {
+            const hit = hits[Number(b.dataset.hi)];
+            latEl.value = hit.lat.toFixed(5);
+            lonEl.value = hit.lon.toFixed(5);
+            locEl.value = hit.name.split(',').slice(0, 2).join(',').trim();
+            resultsEl.innerHTML = `<div class="badge badge-healthy">Selected: ${hit.lat.toFixed(4)}, ${hit.lon.toFixed(4)}</div>`;
+          }));
+        } catch {
+          resultsEl.innerHTML = '<div class="insp-sub">Location search unavailable offline — use GPS or enter coordinates.</div>';
+        }
+      });
+
+      root.querySelector('#ef-gps-btn')?.addEventListener('click', () => {
+        if (!('geolocation' in navigator)) { toast('GPS unavailable in this browser'); return; }
+        resultsEl.innerHTML = '<div class="insp-sub">Getting your GPS coordinates…</div>';
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const lat = pos.coords.latitude;
+            const lon = pos.coords.longitude;
+            latEl.value = lat.toFixed(5);
+            lonEl.value = lon.toFixed(5);
+            resultsEl.innerHTML = `<div class="badge badge-healthy">GPS locked: ${lat.toFixed(4)}, ${lon.toFixed(4)}</div>`;
+          },
+          (err) => { resultsEl.innerHTML = `<div class="insp-sub">${escapeHTML(err.message)}</div>`; },
+          { enableHighAccuracy: true, timeout: 12000 }
+        );
+      });
+
       root.querySelector('#m-cancel').addEventListener('click', closeModal);
       const delBtn = root.querySelector('#ef-del');
       delBtn?.addEventListener('click', async () => {
@@ -2718,14 +2779,33 @@
       root.querySelector('#m-save').addEventListener('click', async () => {
         const nextName = root.querySelector('#ef-name').value.trim();
         if (!nextName) { toast('Enter a farm name'); return; }
+        let coordsChanged = false;
+        if (latEl && lonEl && (latEl.value.trim() || lonEl.value.trim())) {
+          const lat = parseFloat(latEl.value);
+          const lon = parseFloat(lonEl.value);
+          if (!isFinite(lat) || lat < -90 || lat > 90 || !isFinite(lon) || lon < -180 || lon > 180) {
+            toast('Enter valid latitude (-90 to 90) and longitude (-180 to 180)');
+            return;
+          }
+          coordsChanged = (farm.centerLat !== lat || farm.centerLon !== lon);
+          if (coordsChanged) {
+            farm.centerLat = lat;
+            farm.centerLon = lon;
+            farm.coords = `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}`;
+            farm.mapType = 'satellite';
+          }
+        }
         farm.name = nextName;
-        farm.location = root.querySelector('#ef-loc').value.trim();
+        farm.location = locEl.value.trim();
         farm.notes = root.querySelector('#ef-notes').value.trim();
         farm.updatedAt = new Date().toISOString();
         await persist();
         closeModal();
         renderAll();
-        toast(`Renamed farm to "${nextName}"`);
+        if (coordsChanged && geoMap && farm.centerLat != null && farm.centerLon != null) {
+          geoMap.focusLatLng(farm.centerLat, farm.centerLon, farm.zoom || 16);
+        }
+        toast(coordsChanged ? 'Farm details & map location updated' : `Saved changes for "${nextName}"`);
       });
     });
   }
@@ -3133,7 +3213,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v21</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v22</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
