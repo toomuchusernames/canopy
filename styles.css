@@ -2409,3 +2409,115 @@ textarea.input {
   cursor: pointer;
 }
 
+/* ==================== FARM SHARING & READ-ONLY VIEW ==================== */
+.readonly-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--ochre-soft);
+  border-bottom: 1px solid rgba(185, 115, 36, 0.28);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+  z-index: 22;
+}
+
+.share-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.share-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.share-row-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.share-row-email {
+  font-size: 12.5px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-link-box {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.share-link-box .input {
+  flex: 1;
+  min-width: 180px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* Hide edit/upload/delete controls automatically in read-only mode */
+body.is-readonly #btn-import-capture,
+body.is-readonly #open-upload-rail,
+body.is-readonly #timeline-add-photo,
+body.is-readonly #crops-draw-field,
+body.is-readonly #crops-import-geo,
+body.is-readonly #crops-add-log,
+body.is-readonly #livestock-add-btn,
+body.is-readonly #notes-drop-pin,
+body.is-readonly #notes-add-task,
+body.is-readonly #btn-tool-pin,
+body.is-readonly #btn-tool-draw,
+body.is-readonly #btn-geo-pin,
+body.is-readonly #btn-geo-draw,
+body.is-readonly #insp-draw-new,
+body.is-readonly #insp-reshape-field,
+body.is-readonly #insp-edit-field,
+body.is-readonly #insp-del-field,
+body.is-readonly #insp-add-crop-log,
+body.is-readonly #insp-new-pin,
+body.is-readonly #insp-add-photo,
+body.is-readonly #align-upload,
+body.is-readonly #align-reset,
+body.is-readonly #op-remove,
+body.is-readonly #op-replace,
+body.is-readonly .cap-del-btn,
+body.is-readonly .fld-reshape-btn,
+body.is-readonly .fld-edit-btn,
+body.is-readonly .fld-del-btn,
+body.is-readonly .fld-log-btn,
+body.is-readonly .del-clog-btn,
+body.is-readonly .del-task-btn,
+body.is-readonly .obs-toggle-btn,
+body.is-readonly .obs-add-photo-btn,
+body.is-readonly .obs-res-btn,
+body.is-readonly .herd-edit-btn,
+body.is-readonly .herd-move-btn,
+body.is-readonly .herd-log-btn {
+  display: none !important;
+}
+
+body.is-readonly.is-share-link #btn-share-farm,
+body.is-readonly.is-share-link #btn-cloud-sync,
+body.is-readonly.is-share-link #btn-studio,
+body.is-readonly.is-share-link .farm-switcher-wrap {
+  display: none !important;
+}
+
+

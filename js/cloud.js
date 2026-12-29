@@ -182,12 +182,12 @@
     return path;
   }
 
-  async function signedCaptureUrl(storagePath) {
+  async function signedCaptureUrl(storagePath, expiresIn = 604800) {
     if (!storagePath) return null;
     const res = await apiFetch(`/storage/v1/object/sign/drone-imagery/${storagePath}`, {
       method: 'POST',
       headers: headers({}, true),
-      body: JSON.stringify({ expiresIn: 604800 }) // 7 days
+      body: JSON.stringify({ expiresIn })
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -357,21 +357,55 @@
     }
   }
 
-  /* Full bidirectional offline-first sync (excludes built-in demo farm; preserves client ownerUserId in Photographer mode) */
+  async function fetchMyMemberships() {
+    const sess = getSession();
+    if (!sess?.user?.id || !isConfigured()) return [];
+    try {
+      const res = await apiFetch('/rest/v1/farm_members?select=*', {
+        method: 'GET',
+        headers: headers({}, true)
+      });
+      if (!res.ok) return [];
+      return await res.json();
+    } catch {
+      return [];
+    }
+  }
+
+  /* Full bidirectional offline-first sync (excludes built-in demo farm; preserves client ownerUserId in Photographer & co-edit modes) */
   async function syncAll(localState) {
     const sess = getSession();
     if (!sess?.user?.id) throw new Error('Sign in required to sync.');
     const uid = sess.user.id;
+    const myEmail = (sess.user.email || '').toLowerCase();
     const demoFarmIds = new Set((localState.farms || []).filter((f) => f.isDemo).map((f) => f.id));
 
+    // Fetch memberships so viewer-only shared farms never attempt forbidden writes
+    const memberships = await fetchMyMemberships();
+    const roleByFarmKey = new Map();
+    for (const m of memberships) {
+      const isMe = (m.member_user_id && m.member_user_id === uid) || (m.member_email && m.member_email.toLowerCase() === myEmail);
+      if (isMe) roleByFarmKey.set(`${m.owner_user_id}|${m.farm_id}`, m.role);
+    }
+
     const farmOwnerById = new Map();
+    const viewerFarmIds = new Set();
     for (const f of (localState.farms || [])) {
-      if (!f.isDemo) farmOwnerById.set(f.id, f.ownerUserId || uid);
+      if (f.isDemo) continue;
+      const ownerId = f.ownerUserId || uid;
+      farmOwnerById.set(f.id, ownerId);
+      if (ownerId !== uid) {
+        const memRole = roleByFarmKey.get(`${ownerId}|${f.id}`);
+        if (memRole) f.shareRole = memRole;
+        if (memRole === 'viewer') viewerFarmIds.add(f.id);
+      } else {
+        f.shareRole = 'owner';
+      }
     }
 
     // 1. Upload any new local drone photos or videos into the farm OWNER's private folder
     for (const c of (localState.captures || [])) {
-      if (demoFarmIds.has(c.farmId)) continue;
+      if (demoFarmIds.has(c.farmId) || viewerFarmIds.has(c.farmId)) continue;
       if (c.deleted || c.storagePath) continue;
       const ownerId = c.ownerUserId || farmOwnerById.get(c.farmId) || uid;
       if (c.mediaType === 'video' || window.AcrelineStorage?.isVideoUrl?.(c.src)) {
@@ -394,7 +428,7 @@
 
     // 1b. Upload any new ground-level observation pin photos or videos into the farm OWNER's private folder
     for (const o of (localState.observations || [])) {
-      if (demoFarmIds.has(o.farmId)) continue;
+      if (demoFarmIds.has(o.farmId) || viewerFarmIds.has(o.farmId)) continue;
       if (o.deleted || o.photoPath) continue;
       const ownerId = o.ownerUserId || farmOwnerById.get(o.farmId) || uid;
       if (o.photoMediaType === 'video') {
@@ -422,8 +456,8 @@
     // 2. Push local non-demo records + pull remote records & merge by updatedAt
     for (const def of TABLES) {
       const localItems = (localState[def.key] || []).filter((it) => {
-        if (def.key === 'farms') return !it.isDemo;
-        return !demoFarmIds.has(it.farmId);
+        if (def.key === 'farms') return !it.isDemo && !viewerFarmIds.has(it.id);
+        return !demoFarmIds.has(it.farmId) && !viewerFarmIds.has(it.farmId);
       });
 
       if (localItems.length) {
@@ -468,8 +502,12 @@
         }
         const incoming = def.fromRow(r);
         incoming.ownerUserId = r.user_id;
-        if (def.key === 'farms') farmOwnerById.set(incoming.id, r.user_id);
         const existing = byId.get(incoming.id);
+        if (def.key === 'farms') {
+          farmOwnerById.set(incoming.id, r.user_id);
+          const memRole = roleByFarmKey.get(`${r.user_id}|${incoming.id}`);
+          incoming.shareRole = r.user_id === uid ? 'owner' : (memRole || existing?.shareRole || null);
+        }
         if (!existing) {
           if (def.key === 'captures' && incoming.storagePath) {
             const url = await signedCaptureUrl(incoming.storagePath);
@@ -552,6 +590,177 @@
     return true;
   }
 
+  /* ==================== FARM SHARING & READ-ONLY LINKS ==================== */
+  function generateShareToken() {
+    const bytes = new Uint8Array(18);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function sharingTableError(status, msg) {
+    if (status === 404 || /farm_members|farm_share_links|get_shared_farm/i.test(msg)) {
+      return new Error('Sharing tables are not set up yet. Copy & run sharing_schema.sql in Supabase SQL Editor first.');
+    }
+    return new Error(`Sharing error (${status}): ${msg.slice(0, 140)}`);
+  }
+
+  async function fetchFarmMembers(farmId, ownerUserId) {
+    const res = await apiFetch(
+      `/rest/v1/farm_members?farm_id=eq.${encodeURIComponent(farmId)}&owner_user_id=eq.${encodeURIComponent(ownerUserId)}&select=*&order=created_at.asc`,
+      { method: 'GET', headers: headers({}, true) }
+    );
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    return await res.json();
+  }
+
+  async function inviteFarmMember(farmId, ownerUserId, email, role = 'editor') {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('Enter a valid email address.');
+    const res = await apiFetch('/rest/v1/farm_members?on_conflict=farm_id,owner_user_id,member_email', {
+      method: 'POST',
+      headers: headers({ Prefer: 'resolution=merge-duplicates,return=representation' }, true),
+      body: JSON.stringify([{
+        farm_id: farmId,
+        owner_user_id: ownerUserId,
+        member_email: cleanEmail,
+        role: role === 'viewer' ? 'viewer' : 'editor'
+      }])
+    });
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    const rows = await res.json();
+    return rows[0] || null;
+  }
+
+  async function updateFarmMemberRole(memberId, role) {
+    const res = await apiFetch(`/rest/v1/farm_members?id=eq.${encodeURIComponent(memberId)}`, {
+      method: 'PATCH',
+      headers: headers({ Prefer: 'return=minimal' }, true),
+      body: JSON.stringify({ role: role === 'viewer' ? 'viewer' : 'editor' })
+    });
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    return true;
+  }
+
+  async function removeFarmMember(memberId) {
+    const res = await apiFetch(`/rest/v1/farm_members?id=eq.${encodeURIComponent(memberId)}`, {
+      method: 'DELETE',
+      headers: headers({ Prefer: 'return=minimal' }, true)
+    });
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    return true;
+  }
+
+  async function buildShareMediaMap(localState, farmId) {
+    const map = {};
+    const THIRTY_DAYS = 2592000;
+    const paths = new Set();
+    for (const c of (localState?.captures || [])) {
+      if (c.farmId === farmId && !c.deleted && c.storagePath) paths.add(c.storagePath);
+    }
+    for (const o of (localState?.observations || [])) {
+      if (o.farmId === farmId && !o.deleted && o.photoPath) paths.add(o.photoPath);
+    }
+    for (const p of paths) {
+      const url = await signedCaptureUrl(p, THIRTY_DAYS);
+      if (url) map[p] = url;
+    }
+    return map;
+  }
+
+  async function fetchShareLinks(farmId, ownerUserId) {
+    const res = await apiFetch(
+      `/rest/v1/farm_share_links?farm_id=eq.${encodeURIComponent(farmId)}&owner_user_id=eq.${encodeURIComponent(ownerUserId)}&active=eq.true&select=*&order=created_at.desc`,
+      { method: 'GET', headers: headers({}, true) }
+    );
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    return await res.json();
+  }
+
+  async function createShareLink(localState, farmId, ownerUserId, label = 'Read-only view link') {
+    const token = generateShareToken();
+    const mediaUrls = await buildShareMediaMap(localState, farmId);
+    const res = await apiFetch('/rest/v1/farm_share_links', {
+      method: 'POST',
+      headers: headers({ Prefer: 'return=representation' }, true),
+      body: JSON.stringify([{
+        token,
+        farm_id: farmId,
+        owner_user_id: ownerUserId,
+        label,
+        active: true,
+        media_urls: mediaUrls
+      }])
+    });
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    const rows = await res.json();
+    return rows[0] || null;
+  }
+
+  async function refreshShareLinkMedia(linkId, localState, farmId) {
+    const mediaUrls = await buildShareMediaMap(localState, farmId);
+    const res = await apiFetch(`/rest/v1/farm_share_links?id=eq.${encodeURIComponent(linkId)}`, {
+      method: 'PATCH',
+      headers: headers({ Prefer: 'return=minimal' }, true),
+      body: JSON.stringify({ media_urls: mediaUrls, updated_at: new Date().toISOString() })
+    });
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    return true;
+  }
+
+  async function revokeShareLink(linkId) {
+    const res = await apiFetch(`/rest/v1/farm_share_links?id=eq.${encodeURIComponent(linkId)}`, {
+      method: 'PATCH',
+      headers: headers({ Prefer: 'return=minimal' }, true),
+      body: JSON.stringify({ active: false, updated_at: new Date().toISOString() })
+    });
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    return true;
+  }
+
+  async function fetchSharedFarm(token) {
+    if (!isConfigured()) throw new Error('Canopy cloud is not configured.');
+    const res = await fetch(`${getConfig().url}/rest/v1/rpc/get_shared_farm`, {
+      method: 'POST',
+      headers: headers({}, false),
+      body: JSON.stringify({ p_token: token })
+    });
+    if (!res.ok) throw sharingTableError(res.status, await res.text().catch(() => ''));
+    const data = await res.json();
+    if (!data || !data.farm) return null;
+    const mediaUrls = data.mediaUrls || {};
+    const farm = rowToFarm(data.farm);
+    farm.shareRole = 'viewer';
+    farm.ownerUserId = data.farm.user_id;
+    const captures = (data.captures || []).map((r) => {
+      const c = rowToCapture(r);
+      if (c.storagePath && mediaUrls[c.storagePath]) {
+        c.src = mediaUrls[c.storagePath];
+        if (c.mediaType !== 'video') c.thumb = c.src;
+      }
+      return c;
+    });
+    const observations = (data.observations || []).map((r) => {
+      const o = rowToObs(r);
+      if (o.photoPath && mediaUrls[o.photoPath]) {
+        o.photoSrc = mediaUrls[o.photoPath];
+      }
+      return o;
+    });
+    return {
+      activeFarmId: farm.id,
+      farms: [farm],
+      captures,
+      fields: (data.fields || []).map(rowToField),
+      livestock: (data.livestock || []).map(rowToHerd),
+      livestockLogs: (data.livestockLogs || []).map(rowToLlog),
+      observations,
+      cropLogs: (data.cropLogs || []).map(rowToClog),
+      tasks: (data.tasks || []).map(rowToTask),
+      shareLabel: data.label || 'Shared View'
+    };
+  }
+
   window.AcrelineCloud = {
     getConfig,
     saveConfig,
@@ -562,6 +771,16 @@
     signOut,
     fetchMyProfile,
     fetchClients,
+    fetchMyMemberships,
+    fetchFarmMembers,
+    inviteFarmMember,
+    updateFarmMemberRole,
+    removeFarmMember,
+    fetchShareLinks,
+    createShareLink,
+    refreshShareLinkMedia,
+    revokeShareLink,
+    fetchSharedFarm,
     syncAll,
     deleteRecord,
     signedCaptureUrl

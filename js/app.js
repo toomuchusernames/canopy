@@ -15,6 +15,8 @@
     playing: false,
     playTimer: null,
     deferredInstallPrompt: null,
+    sharedLinkMode: false,
+    sharedLinkToken: null,
     fieldScoreCache: new Map() // `${capId}|${fieldId}` -> { vari, score }
   };
 
@@ -24,6 +26,35 @@
 
   function isGeoMode() {
     return activeFarm()?.mapType === 'satellite';
+  }
+
+  function isCurrentFarmReadOnly() {
+    if (state.sharedLinkMode) return true;
+    const farm = activeFarm();
+    if (!farm || farm.isDemo) return false;
+    if (isPhotographer()) return false;
+    return farm.shareRole === 'viewer';
+  }
+
+  function applyReadOnlyUI() {
+    const ro = isCurrentFarmReadOnly();
+    document.body.classList.toggle('is-readonly', ro);
+    document.body.classList.toggle('is-share-link', Boolean(state.sharedLinkMode));
+    const banner = $('shared-view-banner');
+    const text = $('shared-view-text');
+    const exitBtn = $('btn-exit-shared');
+    if (banner && text && exitBtn) {
+      if (ro) {
+        const name = activeFarm()?.name || 'Shared Farm';
+        text.textContent = state.sharedLinkMode
+          ? `Read-only shared view — ${name}`
+          : `View-only access — ${name}`;
+        exitBtn.hidden = !state.sharedLinkMode;
+        banner.hidden = false;
+      } else {
+        banner.hidden = true;
+      }
+    }
   }
 
   const $ = (id) => document.getElementById(id);
@@ -383,6 +414,7 @@
   let syncPending = false;
 
   async function runCloudSync(manual = false) {
+    if (state.sharedLinkMode) return;
     if (!window.AcrelineCloud?.isConfigured() || !window.AcrelineCloud?.getSession()) {
       updateSyncBadge('local', 'Local');
       return;
@@ -423,17 +455,23 @@
   }
 
   function scheduleAutoSync() {
+    if (state.sharedLinkMode) return;
     if (!window.AcrelineCloud?.isConfigured() || !window.AcrelineCloud?.getSession()) return;
     clearTimeout(syncTimer);
     syncTimer = setTimeout(() => runCloudSync(false), 1800);
   }
 
   async function persist() {
+    if (state.sharedLinkMode) return;
     await saveState(state.data);
     scheduleAutoSync();
   }
 
   async function softDeleteItem(listKey, table, id) {
+    if (isCurrentFarmReadOnly()) {
+      toast('View-only farm — cannot delete');
+      return null;
+    }
     const arr = state.data?.[listKey];
     if (!Array.isArray(arr)) return null;
     const item = arr.find((x) => x.id === id);
@@ -542,11 +580,14 @@
       return c?.email ? c.email.split('@')[0] : '';
     };
     sel.innerHTML = farms.map((f) => {
-      const tag = (isPhotographer() && f.ownerUserId && f.ownerUserId !== myUid && clientEmail(f.ownerUserId))
-        ? ` · ${clientEmail(f.ownerUserId)}`
-        : '';
+      let tag = '';
+      if (isPhotographer() && f.ownerUserId && f.ownerUserId !== myUid && clientEmail(f.ownerUserId)) {
+        tag = ` · ${clientEmail(f.ownerUserId)}`;
+      } else if (f.ownerUserId && myUid && f.ownerUserId !== myUid) {
+        tag = f.shareRole === 'viewer' ? ' · View only' : ' · Shared';
+      }
       return `<option value="${escapeHTML(f.id)}" ${f.id === state.data.activeFarmId ? 'selected' : ''}>${escapeHTML(f.name + tag)}</option>`;
-    }).join('') + `<option value="__new__">+ New Farm…</option>`;
+    }).join('') + (state.sharedLinkMode ? '' : `<option value="__new__">+ New Farm…</option>`);
 
     const farm = activeFarm();
     const caps = farmCaptures();
@@ -555,6 +596,7 @@
     $('topbar-acres').textContent = `${Math.round(mappedAcres || farm.totalAcres)} ac mapped`;
     $('topbar-coords').textContent = farm.coords || 'Custom grid';
     $('topbar-captures').textContent = `${caps.length} aerial ${caps.length === 1 ? 'flight' : 'flights'}`;
+    applyReadOnlyUI();
 
     const openAlerts = farmObs().filter((o) => o.status !== 'resolved').length;
     const openTasks = farmTasks().filter((t) => !t.done).length;
@@ -2439,6 +2481,240 @@
     });
   }
 
+  function shareUrlForToken(token) {
+    return `${location.origin}${location.pathname}?share=${encodeURIComponent(token)}`;
+  }
+
+  async function openShareModal() {
+    const cloud = window.AcrelineCloud;
+    const sess = cloud?.getSession?.();
+    const farm = activeFarm();
+    if (!farm) return;
+
+    if (farm.isDemo) {
+      openModal('Share Farm', `
+        <p class="insp-sub" style="margin:0;">The built-in <strong>Alder Creek Demo Farm</strong> stays local to each device. Switch to your own real farm (top dropdown → <strong>+ New Farm…</strong>) to co-edit by email or create a read-only share link.</p>
+        <div class="modal-actions">
+          <button class="btn btn-primary" id="m-cancel">Got it</button>
+        </div>
+      `, (root) => root.querySelector('#m-cancel').addEventListener('click', closeModal));
+      return;
+    }
+
+    if (!sess?.user?.id || !cloud.isConfigured()) {
+      openModal('Share Farm', `
+        <p class="insp-sub" style="margin:0;">Sign in with <strong>Cloud Sync</strong> first so Canopy can save your shared team and generate a share link.</p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="m-cancel">Cancel</button>
+          <button class="btn btn-primary" id="sh-open-cloud">Open Cloud Sync</button>
+        </div>
+      `, (root) => {
+        root.querySelector('#m-cancel').addEventListener('click', closeModal);
+        root.querySelector('#sh-open-cloud').addEventListener('click', () => { closeModal(); openCloudModal(); });
+      });
+      return;
+    }
+
+    const ownerId = farm.ownerUserId || sess.user.id;
+    const canManage = (ownerId === sess.user.id) || isPhotographer();
+    if (!canManage) {
+      openModal(`Share ${farm.name}`, `
+        <p class="insp-sub" style="margin:0;">You have <strong>${farm.shareRole === 'viewer' ? 'view-only' : 'co-editor'}</strong> access to <strong>${escapeHTML(farm.name)}</strong>. Only the farm owner (or photographer) can invite others or manage share links.</p>
+        <div class="modal-actions">
+          <button class="btn btn-primary" id="m-cancel">Close</button>
+        </div>
+      `, (root) => root.querySelector('#m-cancel').addEventListener('click', closeModal));
+      return;
+    }
+
+    const cfg = cloud.getConfig();
+    const projMatch = (cfg.url || '').match(/^https?:\/\/([a-z0-9-]+)\.supabase\.co/i);
+    const sqlEditorUrl = projMatch ? `https://supabase.com/dashboard/project/${projMatch[1]}/sql/new` : 'https://supabase.com/dashboard';
+
+    openModal(`Share ${farm.name}`, `<p class="insp-sub" style="margin:0;">Loading sharing settings…</p>`, async (root) => {
+      let members = [];
+      let links = [];
+      let setupError = null;
+      try {
+        [members, links] = await Promise.all([
+          cloud.fetchFarmMembers(farm.id, ownerId),
+          cloud.fetchShareLinks(farm.id, ownerId)
+        ]);
+      } catch (err) {
+        setupError = err.message || 'Sharing tables not ready yet.';
+      }
+
+      if (setupError) {
+        root.innerHTML = `
+          <div style="padding:11px 12px;border-radius:10px;background:var(--ochre-soft);border:1px solid rgba(185,115,36,0.3);font-size:12.5px;line-height:1.45;">
+            <strong>One-time Supabase setup needed:</strong><br/>
+            ${escapeHTML(setupError)}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+            <button class="btn btn-primary btn-sm" id="sh-copy-sql">Copy Sharing SQL</button>
+            <a class="btn btn-ghost btn-sm" href="${escapeHTML(sqlEditorUrl)}" target="_blank" rel="noopener">Open SQL Editor</a>
+          </div>
+          <div class="modal-actions">
+            <button class="btn btn-ghost" id="m-cancel">Close</button>
+          </div>
+        `;
+        root.querySelector('#m-cancel').addEventListener('click', closeModal);
+        root.querySelector('#sh-copy-sql').addEventListener('click', async () => {
+          try {
+            const sql = await fetch('./supabase/sharing_schema.sql').then((r) => r.text());
+            await navigator.clipboard.writeText(sql);
+            toast('Copied sharing_schema.sql — paste & Run in Supabase SQL Editor');
+          } catch {
+            toast('Could not copy SQL automatically');
+          }
+        });
+        return;
+      }
+
+      const renderBody = () => {
+        root.innerHTML = `
+          <div class="insp-card">
+            <div class="section-label" style="margin-bottom:6px;">Share by Email (Co-Edit / View)</div>
+            <p class="insp-sub" style="margin:0 0 8px;">Invited people sign in with their email and automatically see <strong>${escapeHTML(farm.name)}</strong> in their farm dropdown.</p>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <input id="sh-email" type="email" class="input" placeholder="partner@farm.com" style="flex:1;min-width:170px;" />
+              <select id="sh-role" class="input" style="width:120px;">
+                <option value="editor">Can edit</option>
+                <option value="viewer">View only</option>
+              </select>
+              <button class="btn btn-primary btn-sm" id="sh-invite">Invite</button>
+            </div>
+            <div class="share-member-list">
+              ${members.length ? members.map((m) => `
+                <div class="share-row">
+                  <div class="share-row-info">
+                    <div class="share-row-email">${escapeHTML(m.member_email)}</div>
+                    <div class="insp-sub" style="margin:0;font-size:11px;">${m.role === 'editor' ? 'Can edit fields, pins, photos & videos' : 'View only — cannot edit or delete'}</div>
+                  </div>
+                  <select class="input sh-member-role" data-mid="${escapeHTML(m.id)}" style="width:108px;height:30px;font-size:11.5px;">
+                    <option value="editor" ${m.role === 'editor' ? 'selected' : ''}>Can edit</option>
+                    <option value="viewer" ${m.role === 'viewer' ? 'selected' : ''}>View only</option>
+                  </select>
+                  <button class="btn btn-xs btn-danger sh-remove-member" data-mid="${escapeHTML(m.id)}">Remove</button>
+                </div>
+              `).join('') : '<p class="insp-sub" style="margin:4px 0 0;">No one invited yet.</p>'}
+            </div>
+          </div>
+
+          <div class="insp-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <div class="section-label" style="margin:0;">Read-Only View Link</div>
+                <p class="insp-sub" style="margin:2px 0 0;">Anyone with this link can view the map, imagery, videos &amp; records — no account required.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="sh-create-link">${links.length ? 'New Link' : 'Create View Link'}</button>
+            </div>
+            ${links.length ? links.map((l) => {
+              const url = shareUrlForToken(l.token);
+              return `
+                <div class="share-link-box">
+                  <input class="input" readonly value="${escapeHTML(url)}" onclick="this.select()" />
+                  <button class="btn btn-xs btn-primary sh-copy-link" data-url="${escapeHTML(url)}">Copy</button>
+                  <button class="btn btn-xs btn-ghost sh-refresh-link" data-lid="${escapeHTML(l.id)}" title="Re-sign photos & videos for 30 days">Refresh Media</button>
+                  <button class="btn btn-xs btn-danger sh-revoke-link" data-lid="${escapeHTML(l.id)}">Revoke</button>
+                </div>
+              `;
+            }).join('') : '<p class="insp-sub" style="margin:8px 0 0;">No active link yet.</p>'}
+          </div>
+
+          <div class="modal-actions">
+            <button class="btn btn-ghost" id="m-cancel">Done</button>
+          </div>
+        `;
+
+        root.querySelector('#m-cancel').addEventListener('click', closeModal);
+        root.querySelector('#sh-invite').addEventListener('click', async () => {
+          const email = root.querySelector('#sh-email').value.trim();
+          const role = root.querySelector('#sh-role').value;
+          try {
+            await cloud.inviteFarmMember(farm.id, ownerId, email, role);
+            members = await cloud.fetchFarmMembers(farm.id, ownerId);
+            toast(`Shared ${farm.name} with ${email}`);
+            renderBody();
+          } catch (err) {
+            toast(err.message || 'Could not invite email');
+          }
+        });
+        root.querySelectorAll('.sh-member-role').forEach((sel) => {
+          sel.addEventListener('change', async () => {
+            try {
+              await cloud.updateFarmMemberRole(sel.dataset.mid, sel.value);
+              const target = members.find((x) => x.id === sel.dataset.mid);
+              if (target) target.role = sel.value;
+              toast('Updated access level');
+              renderBody();
+            } catch (err) {
+              toast(err.message || 'Could not update role');
+            }
+          });
+        });
+        root.querySelectorAll('.sh-remove-member').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await cloud.removeFarmMember(btn.dataset.mid);
+              members = members.filter((x) => x.id !== btn.dataset.mid);
+              toast('Removed access');
+              renderBody();
+            } catch (err) {
+              toast(err.message || 'Could not remove member');
+            }
+          });
+        });
+        root.querySelector('#sh-create-link').addEventListener('click', async () => {
+          try {
+            toast('Creating share link & signing media…');
+            await cloud.createShareLink(state.data, farm.id, ownerId, `${farm.name} — View Only`);
+            links = await cloud.fetchShareLinks(farm.id, ownerId);
+            toast('Read-only share link ready');
+            renderBody();
+          } catch (err) {
+            toast(err.message || 'Could not create link');
+          }
+        });
+        root.querySelectorAll('.sh-copy-link').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText(btn.dataset.url);
+              toast('Copied share link!');
+            } catch {
+              toast('Select & copy the link box above');
+            }
+          });
+        });
+        root.querySelectorAll('.sh-refresh-link').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              toast('Refreshing photo & video links (30 days)…');
+              await cloud.refreshShareLinkMedia(btn.dataset.lid, state.data, farm.id);
+              toast('Media links refreshed for 30 days');
+            } catch (err) {
+              toast(err.message || 'Could not refresh media');
+            }
+          });
+        });
+        root.querySelectorAll('.sh-revoke-link').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await cloud.revokeShareLink(btn.dataset.lid);
+              links = links.filter((x) => x.id !== btn.dataset.lid);
+              toast('Revoked view link');
+              renderBody();
+            } catch (err) {
+              toast(err.message || 'Could not revoke link');
+            }
+          });
+        });
+      };
+
+      renderBody();
+    });
+  }
+
   function openCloudModal() {
     const cloud = window.AcrelineCloud;
     const cfg = cloud.getConfig();
@@ -2468,7 +2744,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v14</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v15</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
@@ -2897,8 +3173,26 @@
 
   /* ==================== BOOT ==================== */
   async function init() {
-    state.data = await loadState();
-    await rehydrateVideoUrls();
+    const shareToken = new URLSearchParams(location.search).get('share');
+    if (shareToken && window.AcrelineCloud?.isConfigured()) {
+      try {
+        const shared = await window.AcrelineCloud.fetchSharedFarm(shareToken);
+        if (shared && shared.farms?.length) {
+          state.sharedLinkMode = true;
+          state.sharedLinkToken = shareToken;
+          state.data = shared;
+        } else {
+          toast('That share link is invalid or has been revoked');
+        }
+      } catch (err) {
+        toast(err.message || 'Could not load shared farm link');
+      }
+    }
+
+    if (!state.data) {
+      state.data = await loadState();
+      await rehydrateVideoUrls();
+    }
 
     // Ensure valid initial IDs
     const caps = farmCaptures();
@@ -3021,7 +3315,7 @@
 
     // First-visit choice between real farm setup vs Alder Creek demo
     const hasRealFarm = state.data.farms.some((f) => !f.isDemo);
-    if (!hasRealFarm && !localStorage.getItem('acreline_welcomed_v1')) {
+    if (!state.sharedLinkMode && !hasRealFarm && !localStorage.getItem('acreline_welcomed_v1')) {
       setTimeout(openWelcomeModal, 220);
     }
 
@@ -3175,6 +3469,8 @@
 
     // Header & view buttons
     $('btn-studio').addEventListener('click', openStudioModal);
+    $('btn-share-farm').addEventListener('click', openShareModal);
+    $('btn-exit-shared').addEventListener('click', () => { location.href = location.pathname; });
     $('btn-cloud-sync').addEventListener('click', openCloudModal);
     $('btn-trial-upgrade').addEventListener('click', () => openPricingModal());
     $('btn-import-capture').addEventListener('click', () => openUploadModal());
