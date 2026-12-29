@@ -2744,10 +2744,11 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v15</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v16</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
+              <button class="btn btn-ghost btn-sm" id="sb-open-share"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-share"/></svg>Share Farm</button>
               <button class="btn ${isPhotographer() ? 'btn-ghost' : 'btn-primary'} btn-sm" id="sb-sync-now">Sync Now</button>
               ${isBillingEnabled() ? `<button class="btn btn-ghost btn-sm" id="sb-plans-btn">Plans</button>` : ''}
               <button class="btn btn-ghost btn-sm" id="sb-signout">Sign Out</button>
@@ -2852,6 +2853,7 @@
         openCloudModal();
       });
       root.querySelector('#sb-open-studio')?.addEventListener('click', () => { closeModal(); openStudioModal(); });
+      root.querySelector('#sb-open-share')?.addEventListener('click', () => { closeModal(); openShareModal(); });
       root.querySelector('#sb-copy-role-sql')?.addEventListener('click', async () => {
         const sql = `update public.profiles set role = 'photographer' where lower(email) = lower('${sess.user.email}');`;
         try { await navigator.clipboard.writeText(sql); toast('Copied role SQL — paste into SQL Editor & tap Run'); }
