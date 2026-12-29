@@ -1,4 +1,4 @@
-const CACHE_NAME = 'canopy-v10';
+const CACHE_NAME = 'canopy-v11';
 const CORE_ASSETS = [
   './',
   './index.html',

@@ -815,6 +815,7 @@
           <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
             <button class="btn btn-xs btn-ghost" id="insp-focus-field">Zoom to Field</button>
             <button class="btn btn-xs btn-ghost" id="insp-edit-field">Edit</button>
+            <button class="btn btn-xs btn-danger" id="insp-del-field">Delete</button>
             <button class="btn btn-xs btn-primary" id="insp-add-crop-log">+ Crop Note</button>
           </div>
         </div>
@@ -847,15 +848,33 @@
       </div>
     `;
 
-    body.querySelector('#insp-focus-field')?.addEventListener('click', () => field && map.focusField(field));
+    body.querySelector('#insp-focus-field')?.addEventListener('click', () => {
+      if (!field) return;
+      if (isGeoMode() && geoMap) geoMap.focusField(field);
+      else map.focusField(field);
+    });
     body.querySelector('#insp-edit-field')?.addEventListener('click', () => field && openFieldModal(field));
+    body.querySelector('#insp-del-field')?.addEventListener('click', async () => {
+      if (!field) return;
+      field.deleted = true;
+      field.updatedAt = new Date().toISOString();
+      if (state.selectedFieldId === field.id) {
+        state.selectedFieldId = farmFields()[0]?.id || null;
+      }
+      await persist();
+      renderAll();
+      toast('Field deleted');
+    });
     body.querySelector('#insp-add-crop-log')?.addEventListener('click', () => openCropLogModal(field?.id));
     body.querySelector('#insp-draw-new')?.addEventListener('click', () => activateTool('draw'));
     body.querySelectorAll('[data-fid]').forEach((b) => {
       b.addEventListener('click', () => {
         state.selectedFieldId = b.dataset.fid;
         const chosen = farmFields().find((f) => f.id === state.selectedFieldId);
-        if (chosen) map.focusField(chosen);
+        if (chosen) {
+          if (isGeoMode() && geoMap) geoMap.focusField(chosen);
+          else map.focusField(chosen);
+        }
         renderAllMapUI();
       });
     });
@@ -1004,6 +1023,7 @@
             <button class="btn btn-primary btn-xs fld-map-btn" data-id="${escapeHTML(f.id)}">View on Map</button>
             <button class="btn btn-ghost btn-xs fld-edit-btn" data-id="${escapeHTML(f.id)}">Edit</button>
             <button class="btn btn-ghost btn-xs fld-log-btn" data-id="${escapeHTML(f.id)}">+ Log Activity</button>
+            <button class="btn btn-ghost btn-xs fld-del-btn" data-id="${escapeHTML(f.id)}" title="Delete field" style="margin-left:auto;color:var(--danger,#B43F32);"><svg class="ic" style="width:13px;height:13px;"><use href="#ic-trash"/></svg></button>
           </div>
         </div>
       </article>
@@ -1013,11 +1033,26 @@
       state.selectedFieldId = b.dataset.id;
       setView('map');
       const f = farmFields().find((x) => x.id === b.dataset.id);
-      if (f) setTimeout(() => map.focusField(f), 60);
+      if (f) setTimeout(() => {
+        if (isGeoMode() && geoMap) geoMap.focusField(f);
+        else map.focusField(f);
+      }, 60);
     }));
     $('fields-grid').querySelectorAll('.fld-edit-btn').forEach((b) => b.addEventListener('click', () => {
       const f = farmFields().find((x) => x.id === b.dataset.id);
       if (f) openFieldModal(f);
+    }));
+    $('fields-grid').querySelectorAll('.fld-del-btn').forEach((b) => b.addEventListener('click', async () => {
+      const f = state.data.fields.find((x) => x.id === b.dataset.id);
+      if (!f) return;
+      f.deleted = true;
+      f.updatedAt = new Date().toISOString();
+      if (state.selectedFieldId === f.id) {
+        state.selectedFieldId = farmFields()[0]?.id || null;
+      }
+      await persist();
+      renderAll();
+      toast('Field deleted');
     }));
     $('fields-grid').querySelectorAll('.fld-log-btn').forEach((b) => b.addEventListener('click', () => openCropLogModal(b.dataset.id)));
 
@@ -1311,8 +1346,36 @@
     $('btn-play').setAttribute('aria-label', 'Play timelapse');
   }
 
+  function setGeoTool(tool) {
+    if (!geoMap) return;
+    geoMap.setTool(tool);
+    ['btn-geo-pin', 'btn-geo-draw', 'btn-geo-measure'].forEach((id) => $(id)?.classList.remove('active'));
+    const banner = $('geo-tool-banner');
+    $('geo-undo-btn').hidden = true;
+    $('geo-done-btn').hidden = true;
+    if (tool === 'pan') { banner.hidden = true; return; }
+    banner.hidden = false;
+    if (tool === 'pin') {
+      $('btn-geo-pin')?.classList.add('active');
+      $('geo-tool-banner-text').textContent = 'Tap satellite map to drop a GPS observation pin';
+    } else if (tool === 'draw') {
+      $('btn-geo-draw')?.classList.add('active');
+      $('geo-tool-banner-text').textContent = 'Tap field corners on satellite map (min 3 points)';
+      $('geo-undo-btn').hidden = false;
+      $('geo-done-btn').hidden = false;
+    } else if (tool === 'measure') {
+      $('btn-geo-measure')?.classList.add('active');
+      $('geo-tool-banner-text').textContent = 'Tap two points to measure ground distance';
+      $('geo-undo-btn').hidden = false;
+    }
+  }
+
   function activateTool(tool) {
     setView('map');
+    if (isGeoMode() && geoMap) {
+      setGeoTool(tool);
+      return;
+    }
     map.setTool(tool);
     ['btn-tool-pin', 'btn-tool-draw', 'btn-tool-measure'].forEach((id) => $(id).classList.remove('active'));
     const banner = $('tool-banner');
@@ -1651,6 +1714,7 @@
           const nf = {
             id: uid('fld'),
             farmId: farm.id,
+            ownerUserId: farm?.ownerUserId || null,
             name,
             kind: root.querySelector('#f-kind').value,
             status: root.querySelector('#f-status').value,
@@ -3075,29 +3139,6 @@
     });
 
     // Satellite GPS map controls
-    const setGeoTool = (tool) => {
-      if (!geoMap) return;
-      geoMap.setTool(tool);
-      ['btn-geo-pin', 'btn-geo-draw', 'btn-geo-measure'].forEach((id) => $(id).classList.remove('active'));
-      const banner = $('geo-tool-banner');
-      $('geo-undo-btn').hidden = true;
-      $('geo-done-btn').hidden = true;
-      if (tool === 'pan') { banner.hidden = true; return; }
-      banner.hidden = false;
-      if (tool === 'pin') {
-        $('btn-geo-pin').classList.add('active');
-        $('geo-tool-banner-text').textContent = 'Tap satellite map to drop a GPS observation pin';
-      } else if (tool === 'draw') {
-        $('btn-geo-draw').classList.add('active');
-        $('geo-tool-banner-text').textContent = 'Tap field corners on satellite map (min 3 points)';
-        $('geo-undo-btn').hidden = false;
-        $('geo-done-btn').hidden = false;
-      } else if (tool === 'measure') {
-        $('btn-geo-measure').classList.add('active');
-        $('geo-tool-banner-text').textContent = 'Tap two points to measure ground distance';
-        $('geo-undo-btn').hidden = false;
-      }
-    };
     document.querySelectorAll('[data-basemap]').forEach((b) => {
       b.addEventListener('click', () => {
         document.querySelectorAll('[data-basemap]').forEach((x) => x.classList.toggle('active', x === b));

@@ -211,9 +211,11 @@
       if (this.tool === 'draw' && this.drawPoints.length) {
         this.drawPoints.pop();
         this.renderDraw();
+        this.opts.onDrawChange?.(this.drawPoints);
       } else if (this.tool === 'measure' && this.measurePoints.length) {
         this.measurePoints.pop();
         this.renderMeasure();
+        this.opts.onMeasureChange?.(this.measurePoints);
       }
     }
 
