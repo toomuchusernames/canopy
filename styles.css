@@ -1089,6 +1089,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   z-index: 25;
 }
 
+@media (min-width: 861px) {
+  .inspector.collapsed {
+    display: none;
+  }
+}
+
 .inspector-grab {
   display: none;
   justify-content: center;

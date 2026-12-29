@@ -958,7 +958,7 @@
           state.itab = 'flight';
           syncInspectorTabs();
           renderInspector();
-          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          openInspector();
         }
       });
     });
@@ -1364,6 +1364,46 @@
     }
   }
 
+  function refreshMapSizes() {
+    requestAnimationFrame(() => {
+      if (isGeoMode() && geoMap) geoMap.invalidate();
+      else map?._sizeLayers();
+    });
+  }
+
+  function openInspector() {
+    const el = $('inspector');
+    if (!el) return;
+    el.style.display = '';
+    el.classList.remove('collapsed');
+    el.classList.add('open');
+    refreshMapSizes();
+  }
+
+  function closeInspector() {
+    const el = $('inspector');
+    if (!el) return;
+    if (window.innerWidth <= 860) {
+      el.classList.remove('open');
+    } else {
+      el.style.display = '';
+      el.classList.add('collapsed');
+    }
+    refreshMapSizes();
+  }
+
+  function toggleInspector() {
+    const el = $('inspector');
+    if (!el) return;
+    if (window.innerWidth <= 860) {
+      el.classList.toggle('open');
+    } else {
+      el.style.display = '';
+      el.classList.toggle('collapsed');
+    }
+    refreshMapSizes();
+  }
+
   function startReshapeField(field) {
     if (!field) return;
     const useGeo = isGeoMode() && geoMap && field.geoPoints && field.geoPoints.length >= 3;
@@ -1374,7 +1414,7 @@
     }
     state.selectedFieldId = field.id;
     setView('map');
-    if (window.innerWidth <= 860) $('inspector').classList.remove('open');
+    if (window.innerWidth <= 860) closeInspector();
     if (useGeo) {
       setGeoTool('edit');
       geoMap.startEditField(field);
@@ -1678,13 +1718,13 @@
           state.itab = 'flight';
           syncInspectorTabs();
           setCompareMode('blend');
-          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          openInspector();
           toast('Slide opacity, offset, scale & rotation to align your drone photo');
         } else {
           if (lastIsVideo) {
             state.itab = 'flight';
             syncInspectorTabs();
-            if (window.innerWidth <= 860) $('inspector').classList.add('open');
+            openInspector();
           }
           renderAll();
           if (items.length > 1) toast(`Added ${items.length} aerial files to timeline`);
@@ -2869,14 +2909,14 @@
         state.selectedObsId = null;
         state.itab = 'field';
         syncInspectorTabs();
-        if (window.innerWidth <= 860) $('inspector').classList.add('open');
+        openInspector();
         renderAllMapUI();
       },
       onSelectObs: (oid) => {
         state.selectedObsId = oid;
         state.itab = 'notes';
         syncInspectorTabs();
-        if (window.innerWidth <= 860) $('inspector').classList.add('open');
+        openInspector();
         renderAllMapUI();
       },
       onSelectHerd: (hid) => {
@@ -2885,7 +2925,7 @@
           state.selectedFieldId = herd.paddockId;
           state.itab = 'field';
           syncInspectorTabs();
-          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          openInspector();
           renderAllMapUI();
           toast(`${herd.name} · ${herd.headCount} head`);
         }
@@ -2915,14 +2955,14 @@
           state.selectedObsId = null;
           state.itab = 'field';
           syncInspectorTabs();
-          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          openInspector();
           renderAllMapUI();
         },
         onSelectObs: (oid) => {
           state.selectedObsId = oid;
           state.itab = 'notes';
           syncInspectorTabs();
-          if (window.innerWidth <= 860) $('inspector').classList.add('open');
+          openInspector();
           renderAllMapUI();
         },
         onSelectHerd: (hid) => {
@@ -2931,7 +2971,7 @@
             state.selectedFieldId = herd.paddockId;
             state.itab = 'field';
             syncInspectorTabs();
-            if (window.innerWidth <= 860) $('inspector').classList.add('open');
+            openInspector();
             renderAllMapUI();
             toast(`${herd.name} · ${herd.headCount} head`);
           }
@@ -3114,16 +3154,9 @@
       }
     });
 
-    // Mobile sheet open/close
-    $('btn-open-sheet').addEventListener('click', () => $('inspector').classList.toggle('open'));
-    $('btn-close-inspector').addEventListener('click', () => {
-      if (window.innerWidth <= 860) $('inspector').classList.remove('open');
-      else {
-        const el = $('inspector');
-        el.style.display = el.style.display === 'none' ? 'flex' : 'none';
-        requestAnimationFrame(() => map._sizeLayers());
-      }
-    });
+    // Inspector panel open/close (desktop & mobile)
+    $('btn-open-sheet').addEventListener('click', toggleInspector);
+    $('btn-close-inspector').addEventListener('click', closeInspector);
 
     // Inspector tabs
     document.querySelectorAll('.itab').forEach((t) => {
@@ -3248,7 +3281,7 @@
     $('btn-geo-pin').addEventListener('click', () => setGeoTool(geoMap?.tool === 'pin' ? 'pan' : 'pin'));
     $('btn-geo-draw').addEventListener('click', () => setGeoTool(geoMap?.tool === 'draw' ? 'pan' : 'draw'));
     $('btn-geo-measure').addEventListener('click', () => setGeoTool(geoMap?.tool === 'measure' ? 'pan' : 'measure'));
-    $('btn-geo-sheet').addEventListener('click', () => $('inspector').classList.toggle('open'));
+    $('btn-geo-sheet').addEventListener('click', toggleInspector);
     $('geo-undo-btn').addEventListener('click', () => geoMap?.undoToolPoint());
     $('geo-cancel-btn').addEventListener('click', () => setGeoTool('pan'));
     $('geo-done-btn').addEventListener('click', async () => {
