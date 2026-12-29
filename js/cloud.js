@@ -537,6 +537,21 @@
     return { syncedAt: new Date().toISOString(), userEmail: sess.user.email };
   }
 
+  async function deleteRecord(table, id) {
+    const sess = getSession();
+    if (!sess?.user?.id || !isConfigured() || !id) return false;
+    const res = await apiFetch(`/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: headers({ Prefer: 'return=minimal' }, true),
+      body: JSON.stringify({ deleted: true, updated_at: new Date().toISOString() })
+    });
+    if (!res.ok) {
+      const msg = await res.text().catch(() => '');
+      throw new Error(`Cloud delete failed (${res.status}): ${msg.slice(0, 120)}`);
+    }
+    return true;
+  }
+
   window.AcrelineCloud = {
     getConfig,
     saveConfig,
@@ -548,6 +563,7 @@
     fetchMyProfile,
     fetchClients,
     syncAll,
+    deleteRecord,
     signedCaptureUrl
   };
 })();

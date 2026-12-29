@@ -433,6 +433,26 @@
     scheduleAutoSync();
   }
 
+  async function softDeleteItem(listKey, table, id) {
+    const arr = state.data?.[listKey];
+    if (!Array.isArray(arr)) return null;
+    const item = arr.find((x) => x.id === id);
+    if (!item) return null;
+    const isDemo = listKey === 'farms' ? Boolean(item.isDemo) : Boolean(state.data.farms.find((f) => f.id === item.farmId)?.isDemo);
+    item.deleted = true;
+    item.updatedAt = new Date().toISOString();
+    await saveState(state.data);
+    if (!isDemo && window.AcrelineCloud?.isConfigured() && window.AcrelineCloud?.getSession() && navigator.onLine) {
+      try {
+        await window.AcrelineCloud.deleteRecord(table, id);
+      } catch (err) {
+        toast(err.message || `Could not delete from cloud (${table})`);
+      }
+    }
+    scheduleAutoSync();
+    return item;
+  }
+
   function statusBadge(status, labelOverride) {
     const mapCls = {
       healthy: 'badge-healthy',
@@ -858,12 +878,11 @@
     body.querySelector('#insp-edit-field')?.addEventListener('click', () => field && openFieldModal(field));
     body.querySelector('#insp-del-field')?.addEventListener('click', async () => {
       if (!field) return;
-      field.deleted = true;
-      field.updatedAt = new Date().toISOString();
-      if (state.selectedFieldId === field.id) {
-        state.selectedFieldId = farmFields()[0]?.id || null;
+      const fid = field.id;
+      if (state.selectedFieldId === fid) {
+        state.selectedFieldId = farmFields().find((f) => f.id !== fid)?.id || null;
       }
-      await persist();
+      await softDeleteItem('fields', 'fields', fid);
       renderAll();
       toast('Field deleted');
     });
@@ -976,15 +995,11 @@
     grid.querySelectorAll('.cap-del-btn').forEach((b) => {
       b.addEventListener('click', async () => {
         const id = b.dataset.id;
-        const cap = state.data.captures.find((c) => c.id === id);
-        if (!cap) return;
-        cap.deleted = true;
-        cap.updatedAt = new Date().toISOString();
         await window.AcrelineStorage?.deleteMediaBlob?.(id);
+        await softDeleteItem('captures', 'captures', id);
         if (state.primaryCaptureId === id) state.primaryCaptureId = farmCaptures()[0]?.id || '';
         if (state.compareCaptureId === id) state.compareCaptureId = farmCaptures()[0]?.id || '';
         state.fieldScoreCache.clear();
-        await persist();
         renderAll();
         toast('Removed aerial capture');
       });
@@ -1050,14 +1065,11 @@
       if (f) openFieldModal(f);
     }));
     $('fields-grid').querySelectorAll('.fld-del-btn').forEach((b) => b.addEventListener('click', async () => {
-      const f = state.data.fields.find((x) => x.id === b.dataset.id);
-      if (!f) return;
-      f.deleted = true;
-      f.updatedAt = new Date().toISOString();
-      if (state.selectedFieldId === f.id) {
-        state.selectedFieldId = farmFields()[0]?.id || null;
+      const fid = b.dataset.id;
+      if (state.selectedFieldId === fid) {
+        state.selectedFieldId = farmFields().find((x) => x.id !== fid)?.id || null;
       }
-      await persist();
+      await softDeleteItem('fields', 'fields', fid);
       renderAll();
       toast('Field deleted');
     }));
@@ -1078,11 +1090,7 @@
     }).join('') : '<div class="insp-card"><p class="insp-sub">No crop activity logged yet.</p></div>';
 
     $('crop-logs-list').querySelectorAll('.del-clog-btn').forEach((b) => b.addEventListener('click', async () => {
-      const log = state.data.cropLogs.find((l) => l.id === b.dataset.id);
-      if (!log) return;
-      log.deleted = true;
-      log.updatedAt = new Date().toISOString();
-      await persist();
+      await softDeleteItem('cropLogs', 'crop_logs', b.dataset.id);
       renderCropsView();
     }));
   }
@@ -1272,11 +1280,7 @@
       renderAll();
     }));
     $('tasks-list').querySelectorAll('.del-task-btn').forEach((b) => b.addEventListener('click', async () => {
-      const t = state.data.tasks.find((x) => x.id === b.dataset.id);
-      if (!t) return;
-      t.deleted = true;
-      t.updatedAt = new Date().toISOString();
-      await persist();
+      await softDeleteItem('tasks', 'tasks', b.dataset.id);
       renderAll();
     }));
   }
@@ -1782,12 +1786,11 @@
         startReshapeField(existing);
       });
       root.querySelector('#m-del')?.addEventListener('click', async () => {
-        existing.deleted = true;
-        existing.updatedAt = new Date().toISOString();
-        if (state.selectedFieldId === existing.id) {
-          state.selectedFieldId = farmFields()[0]?.id || null;
+        const fid = existing.id;
+        if (state.selectedFieldId === fid) {
+          state.selectedFieldId = farmFields().find((f) => f.id !== fid)?.id || null;
         }
-        await persist();
+        await softDeleteItem('fields', 'fields', fid);
         closeModal();
         renderAll();
         toast('Field deleted');
@@ -2465,7 +2468,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:700;">Signed in as ${escapeHTML(sess.user.email)}</div>
-              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
+              <div class="insp-sub">Role: <strong>${escapeHTML(state.profile?.role || 'not loaded')}</strong> · <span class="mono">v14</span>${window.__canopyProfileError ? ` · <span style="color:var(--urgent);">${escapeHTML(window.__canopyProfileError)}</span>` : ''}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${isPhotographer() ? `<button class="btn btn-primary btn-sm" id="sb-open-studio">Open Studio</button>` : ''}
